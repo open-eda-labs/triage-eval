@@ -14,6 +14,7 @@ from triage_eval.judge import judge_run
 from triage_eval.llm import Client, Endpoint
 from triage_eval.models import Case
 from triage_eval.queries import QueryRegistry
+from triage_eval.report import GO, NO_GO, compute, render
 from triage_eval.run import ResponseFormat, run_set
 
 app = typer.Typer(help="Replay de avaliação da triagem (P1).", no_args_is_help=True)
@@ -160,3 +161,26 @@ def audit_score(
         f"cause_in_top3: {a.cause_hits}/{a.cause_n} ({a.cause_in_top3:.2f}) valid={a.valid}"
     )
     raise typer.Exit(0 if a.valid else 4)
+
+
+@app.command()
+def report(
+    local: Annotated[Path, typer.Option(help="Rodada local julgada (runs/<id>).")],
+    set_dir: Annotated[Path, typer.Option("--set", help="Diretório do conjunto de replay.")],
+    out: Annotated[Path, typer.Option(help="Relatório em Markdown a gravar.")],
+    retry: Annotated[Path | None, typer.Option(help="Rodada do Gemma sobre os refeitos.")] = None,
+    review: Annotated[Path | None, typer.Option(help="CSV da auditoria cega preenchido.")] = None,
+    key: Annotated[Path, typer.Option(help="Chave do CSV.")] = Path("eval/blind-review.key.json"),
+    gates: Annotated[Path, typer.Option(help="Limiares do G-P1.")] = Path("gates/g-p1.yaml"),
+) -> None:
+    """Grava o relatório do G-P1; sai com 0 se Go, 5 se repetir, 6 se No-Go (2 em erro)."""
+    try:
+        agreement = score(review, key) if review else None
+        rep = compute(local, retry, set_dir, agreement, gates, (review, key) if review else None)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(render(rep), encoding="utf-8")
+    except (ValueError, OSError) as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"{rep.overall}: {out}")
+    raise typer.Exit({GO: 0, NO_GO: 6}.get(rep.overall, 5))
