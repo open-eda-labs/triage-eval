@@ -180,7 +180,10 @@ SIGNALS: dict[AlertType, dict[str, list[tuple[str, str]]]] = {
                 "dependency-connect-logs",
                 "UnknownHostException para o host da dependência em todos os pods",
             ),
-            ("dependency-probe-success", "sondas externas com {hi}% de sucesso"),
+            (
+                "dependency-probe-success",
+                "a mesma dependência acessada por IP direto responde em {hi}% das tentativas",
+            ),
         ],
     },
     "metric_drift": {
@@ -287,7 +290,7 @@ DISTRACTORS: dict[AlertType, dict[str, tuple[str, str]]] = {
         ),
         "upstream_traffic_change": (
             "recent-deploys",
-            "deploy há 3 dias atualizou a biblioteca de métricas, desvio só apareceu depois",
+            "deploy há 3 dias atualizou a biblioteca de métricas, desvio já existia antes dele",
         ),
     },
 }
