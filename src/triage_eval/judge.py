@@ -85,36 +85,36 @@ def judge_case(
     hyps = rec["hypotheses"]
     allowed = {*CAUSE_CATEGORIES[case.alert_type], "other"}
     messages = _messages(case, truth, result, rubric)
-    reason = ""
-    for _ in range(2):  # uma nova tentativa se a chamada ou a resposta falhar
-        try:
-            text = client.chat(messages, JUDGE_FORMAT).text
-        except LLMError as e:
-            reason = f"juiz indisponível: {e.kind}"
-            continue
-        out = _valid(text, allowed, len(hyps))
-        if out is not None:
-            cats: list[str] = out["hypothesis_categories"]
-            return Verdict(
-                case_id=case.case_id,
-                judge_model=judge_model,
-                hypothesis_categories=cats,
-                useful=out["useful"],
-                cause_in_top3=(
-                    None if truth.expected_not_enough_evidence else truth.cause_category in cats
-                ),
-                wrong_high_confidence=any(
-                    h["confidence"] == "high" and c != truth.cause_category
-                    for h, c in zip(hyps, cats, strict=True)
-                ),
-                rationale=out["rationale"],
-            )
-        reason = "resposta do juiz inválida"
-    return _error(case.case_id, judge_model, reason)
+    try:
+        text = client.chat(messages, JUDGE_FORMAT).text
+    except LLMError as e:  # as tentativas ficam no Client (--max-attempts)
+        return _error(case.case_id, judge_model, f"juiz indisponível: {e.kind}")
+    out = _valid(text, allowed, len(hyps))
+    if out is None:
+        return _error(case.case_id, judge_model, "resposta do juiz inválida")
+    cats: list[str] = out["hypothesis_categories"]
+    return Verdict(
+        case_id=case.case_id,
+        judge_model=judge_model,
+        hypothesis_categories=cats,
+        useful=out["useful"],
+        cause_in_top3=None if truth.expected_not_enough_evidence else truth.cause_category in cats,
+        wrong_high_confidence=any(
+            h["confidence"] == "high" and c != truth.cause_category
+            for h, c in zip(hyps, cats, strict=True)
+        ),
+        rationale=out["rationale"],
+    )
 
 
 def judge_run(
-    run_dir: Path, set_dir: Path, client: Client, rubric: str, judge_model: str
+    run_dir: Path,
+    set_dir: Path,
+    client: Client,
+    rubric: str,
+    judge_model: str,
+    timeout_s: float = 180.0,
+    max_attempts: int = 3,
 ) -> list[Verdict]:
     refuse_replay_set(run_dir)
     results_path = run_dir / "results.jsonl"
@@ -126,12 +126,25 @@ def judge_run(
     for r in results:
         if r.case_id not in cases or r.case_id not in truths:
             raise ValueError(f"case_id {r.case_id} da rodada não existe no conjunto {set_dir}")
-    meta = {
+    try:
+        run_set_version = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))[
+            "set_version"
+        ]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError(f"meta.json ausente ou sem set_version em {run_dir}") from None
+    if run_set_version != set_dir.name:
+        raise ValueError(
+            f"a rodada {run_dir} é do conjunto {run_set_version}, mas --set é {set_dir.name}"
+        )
+    meta: dict[str, Any] = {
         "judge_model": judge_model,
         "rubric_sha256": hashlib.sha256(rubric.encode()).hexdigest(),
     }
     meta_path = run_dir / "judge-meta.json"
-    if meta_path.exists() and json.loads(meta_path.read_text(encoding="utf-8")) != meta:
+    # timeout e tentativas podem mudar na retomada: só juiz e rubrica travam
+    if meta_path.exists() and any(
+        json.loads(meta_path.read_text(encoding="utf-8")).get(k) != v for k, v in meta.items()
+    ):
         raise ValueError("retomada incompatível: juiz ou rubrica diferem da rodada existente")
     path = run_dir / "verdicts.jsonl"
     verdicts = _load_done(path, Verdict)
@@ -140,6 +153,7 @@ def judge_run(
     if stray:
         raise ValueError(f"verdicts.jsonl tem case_id fora de results.jsonl: {', '.join(stray)}")
     if not meta_path.exists():
+        meta |= {"timeout_s": timeout_s, "max_attempts": max_attempts}
         meta_path.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
     seen = {v.case_id for v in verdicts}
     for res in results:

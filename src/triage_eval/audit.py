@@ -23,7 +23,6 @@ COLUMNS = (
     "cause_in_top3",
     "notes",
 )
-THRESHOLD = 0.80
 NO_VALUE = "-"
 DEFINITIONS = (
     "# Preencha useful e cause_in_top3 com s ou n (também vale sim, não, nao).",
@@ -84,7 +83,8 @@ def sample(
         chosen = [p for t in sorted(by_type) for p in rng.sample(by_type[t], per_type)]
     rng.shuffle(chosen)
     out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = out_dir / "blind-review.csv"
+    stem = "blind-review-all" if all_cases else "blind-review"
+    csv_path = out_dir / f"{stem}.csv"
     key: dict[str, dict[str, str]] = {}
     with csv_path.open("w", encoding="utf-8", newline="") as f:
         f.write("\n".join(DEFINITIONS) + "\n")
@@ -94,6 +94,8 @@ def sample(
             case, truth = cases[res.case_id], truths[res.case_id]
             rid = f"r{i:02d}"
             key[rid] = {"run": str(run), "case_id": case.case_id}
+            if all_cases:
+                key[rid]["scope"] = "all"  # score recusa: o CSV --all não valida o juiz
             w.writerow(
                 [
                     rid,
@@ -115,7 +117,7 @@ def sample(
                     "",
                 ]
             )
-    (out_dir / "blind-review.key.json").write_text(
+    (out_dir / f"{stem}.key.json").write_text(
         json.dumps(key, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8"
     )
     return csv_path
@@ -146,8 +148,12 @@ def _records(path: Path) -> Iterator[tuple[int, list[str]]]:
     raise ValueError(f"cabeçalho não encontrado em {path} (esperado: {','.join(COLUMNS)})")
 
 
-def score(csv_path: Path, key_path: Path) -> Agreement:
+def score(csv_path: Path, key_path: Path, threshold: float) -> Agreement:
     key: dict[str, dict[str, str]] = json.loads(key_path.read_text(encoding="utf-8"))
+    if any(k.get("scope") == "all" for k in key.values()):
+        raise ValueError(
+            f"{key_path} é da auditoria --all: ela não valida o juiz; use o CSV de 15 casos"
+        )
     verdicts: dict[tuple[str, str], Verdict] = {}
     n = u_ok = c_ok = c_n = 0
     header = False
@@ -166,6 +172,10 @@ def score(csv_path: Path, key_path: Path) -> Agreement:
         if (k["run"], k["case_id"]) not in verdicts:
             for v in read_jsonl(Path(k["run"]) / "verdicts.jsonl", Verdict):
                 verdicts[(k["run"], v.case_id)] = v
+        if (k["run"], k["case_id"]) not in verdicts:
+            raise ValueError(
+                f"linha {line}: caso {k['case_id']} sem veredicto em {k['run']}/verdicts.jsonl"
+            )
         v = verdicts[(k["run"], k["case_id"])]
         n += 1
         u_ok += _parse(rec["useful"], line, "useful") == v.useful
@@ -176,4 +186,4 @@ def score(csv_path: Path, key_path: Path) -> Agreement:
         raise ValueError("CSV sem cabeçalho")
     useful = u_ok / n if n else 0.0
     cause = c_ok / c_n if c_n else 1.0
-    return Agreement(n, useful, cause, useful >= THRESHOLD and cause >= THRESHOLD, u_ok, c_ok, c_n)
+    return Agreement(n, useful, cause, useful >= threshold and cause >= threshold, u_ok, c_ok, c_n)

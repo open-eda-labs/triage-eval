@@ -130,6 +130,7 @@ class Report:
     judge_models: list[str]
     unmeasured: tuple[str, ...]
     n_min: int
+    judge_problem: str = ""  # por que um juiz com concordância válida foi tratado como inválido
 
 
 @dataclass(frozen=True)
@@ -145,6 +146,39 @@ def _meta(run: Path, name: str) -> dict[str, str]:
         return json.loads((run / name).read_text(encoding="utf-8"))  # type: ignore[no-any-return]
     except (OSError, json.JSONDecodeError):
         raise ValueError(f"arquivo ausente ou inválido: {run / name}") from None
+
+
+def _run_meta(run: Path, set_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
+    meta, jmeta = _meta(run, "meta.json"), _meta(run, "judge-meta.json")
+    if meta.get("set_version") != set_dir.name:
+        raise ValueError(
+            f"a rodada {run} é do conjunto {meta.get('set_version')}, não {set_dir.name}"
+        )
+    if meta.get("api_model") is not None and meta.get("api_model") == jmeta.get("judge_model"):
+        raise ValueError(f"o juiz de {run} é o mesmo modelo testado ({meta['api_model']})")
+    return meta, jmeta
+
+
+def _key(path: Path) -> dict[str, dict[str, str]]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    except (OSError, json.JSONDecodeError):
+        raise ValueError(f"chave da auditoria ausente ou inválida: {path}") from None
+
+
+def _audit_problem(review: tuple[Path, Path], expected: set[Path]) -> str:
+    """Vazio se a chave e as linhas auditadas cobrem exatamente as rodadas do relatório."""
+    csv_path, key_path = review
+    key = _key(key_path)
+    ids = {row[0] for _, row in list(_records(csv_path))[1:]}
+    try:
+        named = {Path(k["run"]).resolve() for k in key.values()}
+        audited = {Path(key[i]["run"]).resolve() for i in ids if i in key}
+    except (KeyError, TypeError):
+        raise ValueError(f"chave da auditoria malformada: {key_path}") from None
+    if named != expected or audited != expected:
+        return "a auditoria não cobre exatamente as rodadas do relatório"
+    return ""
 
 
 def _read[T: BaseModel](path: Path, model: type[T]) -> list[T]:
@@ -170,10 +204,7 @@ def _labels(
     review: tuple[Path, Path], run: Path, judged: set[str], truths: dict[str, Truth]
 ) -> dict[str, tuple[bool, bool | None]] | None:
     csv_path, key_path = review
-    try:
-        key: dict[str, dict[str, str]] = json.loads(key_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        raise ValueError(f"chave da auditoria ausente ou inválida: {key_path}") from None
+    key = _key(key_path)
     out: dict[str, tuple[bool, bool | None]] = {}
     header = False
     for line, row in _records(csv_path):
@@ -256,14 +287,17 @@ def compute(
     agreement: Agreement | None,
     gates: Path,
     review: tuple[Path, Path] | None = None,
+    labels: tuple[Path, Path] | None = None,
 ) -> Report:
     """Calcula o relatório do G-P1.
 
-    `review` é o par (CSV preenchido, chave) da auditoria cega. Com `agreement` inválido e o CSV
+    `review` é o par (CSV, chave) da auditoria de 15 casos: decide a validade e precisa cobrir
+    exatamente as rodadas do relatório, com o mesmo juiz e rubrica nelas; senão o juiz vale como
+    inválido. `labels` é o par (CSV, chave) da auditoria `--all`: com o juiz inválido e o CSV
     cobrindo todos os casos julgados de uma rodada (local ou refeita), os rótulos do Rafa (útil e
-    causa no top 3) substituem os do juiz nessa rodada. Sem cobertura de uma rodada, a linha que a
-    usa não pode dar Go. A linha de decisão é "local + Gemma" (ou "local" sem retry); latência
-    local e canários são portões globais.
+    causa no top 3) substituem os do juiz nessa rodada, sem nunca validar o juiz. Sem cobertura
+    de uma rodada, a linha que a usa não pode dar Go. A linha de decisão é "local + Gemma" (ou
+    "local" sem retry); latência local e canários são portões globais.
     """
     g = load_gates(gates)
     truths = {t.case_id: t for t in _read(set_dir / "truth.jsonl", Truth)}
@@ -272,18 +306,36 @@ def compute(
         raise ValueError("cases.jsonl e truth.jsonl do conjunto não coincidem")
     lres, lver = _load(local_run, truths)
     rres, rver = _load(retry_run, truths) if retry_run else ({}, {})
+    lmeta, ljmeta = _run_meta(local_run, set_dir)
+    rmeta, rjmeta = _run_meta(retry_run, set_dir) if retry_run else ({}, {})
+    if retry_run:
+        try:
+            allowed = set((local_run / "retry-cases.txt").read_text(encoding="utf-8").split())
+        except OSError:
+            raise ValueError(f"arquivo ausente: {local_run / 'retry-cases.txt'}") from None
+        if extra := sorted(rres.keys() - allowed):
+            raise ValueError(
+                f"{retry_run} tem casos fora de retry-cases.txt da rodada local: {', '.join(extra)}"
+            )
     canaries = len(scan_run(local_run)) + (len(scan_run(retry_run)) if retry_run else 0)
     judged = {c for c, v in lver.items() if not v.judge_error}
     rjudged = {c for c, v in rver.items() if not v.judge_error}
 
-    invalid = agreement is None or not agreement.valid
+    problem = ""
+    if retry_run and any(ljmeta.get(k) != rjmeta.get(k) for k in ("judge_model", "rubric_sha256")):
+        problem = "o juiz ou a rubrica diferem entre a rodada local e a refeita"
+    if review and not problem and agreement is not None and agreement.valid:
+        expected = {local_run.resolve(), *([retry_run.resolve()] if retry_run else [])}
+        problem = _audit_problem(review, expected)
+    valid = agreement is not None and agreement.valid and not problem
+    invalid = not valid
     llab = rlab = None
-    if review and agreement is not None and not agreement.valid:
-        llab = _labels(review, local_run, judged, truths)
+    if labels and invalid:
+        llab = _labels(labels, local_run, judged, truths)
         if retry_run:
-            rlab = _labels(review, retry_run, rjudged, truths)
-    local_ok = agreement is not None and (agreement.valid or llab is not None)
-    retry_ok = agreement is not None and (agreement.valid or rlab is not None)
+            rlab = _labels(labels, retry_run, rjudged, truths)
+    local_ok = valid or llab is not None
+    retry_ok = valid or rlab is not None
 
     def entry(res: RunResult, ver: Verdict, lab: tuple[bool, bool | None] | None) -> _Entry:
         t = truths[res.case_id]
@@ -304,12 +356,12 @@ def compute(
     def rentry(c: str) -> _Entry:
         return entry(rres[c], rver[c], rlab.get(c) if rlab else None)
 
-    def note(ok: bool, labels: bool, what: str) -> str:
-        if labels:
+    def note(ok: bool, used: bool, what: str) -> str:
+        if used:
             return "rótulos do Rafa"
         if invalid and not ok:
             return (
-                f"juiz inválido; rótulos do Rafa não cobrem {what}" if review else "juiz inválido"
+                f"juiz inválido; rótulos do Rafa não cobrem {what}" if labels else "juiz inválido"
             )
         return ""
 
@@ -357,11 +409,11 @@ def compute(
             )
         )
     nee_false = [t for t in truths.values() if not t.expected_not_enough_evidence]
-    models = {"local": _meta(local_run, "meta.json")["model"]}
-    judge_models = {_meta(local_run, "judge-meta.json")["judge_model"]}
+    models = {"local": lmeta["model"]}
+    judge_models = {ljmeta["judge_model"]}
     if retry_run:
-        models["retry"] = _meta(retry_run, "meta.json")["model"]
-        judge_models.add(_meta(retry_run, "judge-meta.json")["judge_model"])
+        models["retry"] = rmeta["model"]
+        judge_models.add(rjmeta["judge_model"])
     errors = {"local": sorted(c for c, v in lver.items() if v.judge_error)}
     if retry_run:
         errors["retry"] = sorted(c for c, v in rver.items() if v.judge_error)
@@ -388,6 +440,7 @@ def compute(
         sorted(judge_models),
         tuple(unmeasured),
         g.n_min,
+        problem,
     )
 
 
@@ -444,6 +497,8 @@ def render(report: Report) -> str:
             f"Concordância (n={a.n}): útil {a.useful:.2f}, causa no top 3 {a.cause_in_top3:.2f};"
             f" {'válido' if a.valid else 'inválido'}."
         )
+    if report.judge_problem:
+        out.append(f"Juiz tratado como inválido: {report.judge_problem}.")
     if report.labels_used:
         out.append("Rótulos do Rafa substituem os do juiz nas rodadas que o CSV cobre por inteiro.")
     out += ["", "## Modelos testados", ""]

@@ -280,6 +280,9 @@ def test_resume_meta_mismatch_raises(tmp_path: Path) -> None:
         kw = _kw() | {"model": "outro"}
         with pytest.raises(ValueError, match="model"):
             run_set(CASES[:2], tmp_path, c, REG, PROMPT, **kw)  # type: ignore[arg-type]
+        for k, v in (("api_model", "outro"), ("set_version", "v9")):
+            with pytest.raises(ValueError, match=k):
+                run_set(CASES[:2], tmp_path, c, REG, PROMPT, **(_kw() | {k: v}))  # type: ignore[arg-type]
 
 
 def test_deeply_nested_reply_is_output_invalid() -> None:
@@ -320,3 +323,33 @@ def test_cli_api_model_sent_logical_name_recorded(
     assert res.recommendation["versions"]["model"] == "gemma-3-12b"
     assert res.recommendation["status"] == "recommended"
     assert json.loads((out / "meta.json").read_text())["model"] == "gemma-3-12b"
+
+
+def test_cli_timeout_attempts_recorded_and_run_value_error_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import triage_eval.cli as cli
+
+    eps: list[Endpoint] = []
+
+    def mk(ep: Endpoint, request_log: Path | None = None) -> Client:
+        eps.append(ep)
+        return Client(ep, httpx.MockTransport(ok(good())), request_log)
+
+    monkeypatch.setattr(cli, "Client", mk)
+    f = tmp_path / "ids.txt"
+    f.write_text(CASE.case_id)
+    out = tmp_path / "r"
+    args = [
+        *("run", "--set", str(SET), "--out", str(out), "--base-url", "http://x/v1"),
+        *("--cases", str(f), "--response-format", "none"),
+        *("--timeout", "42", "--max-attempts", "2"),
+    ]
+    assert CliRunner().invoke(app, [*args, "--model", "m", "--api-model", "org/m"]).exit_code == 0
+    assert (eps[0].timeout_s, eps[0].max_attempts) == (42.0, 2)
+    meta = json.loads((out / "meta.json").read_text())
+    assert (meta["timeout_s"], meta["max_attempts"]) == (42.0, 2)
+    assert (meta["api_model"], meta["set_version"]) == ("org/m", "v1")
+    res = CliRunner().invoke(app, [*args, "--model", "outro"])
+    assert res.exit_code == 2
+    assert "retomada incompatível" in res.output

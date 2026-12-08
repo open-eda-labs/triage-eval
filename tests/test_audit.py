@@ -130,7 +130,7 @@ def test_leitura_aceita_variantes(tmp_path: Path) -> None:
     p = sample([run], SET, 1, out_dir=tmp_path)
     vals = ["s", "sim", "S", " SIM ", "n", "não", "nao", "NÃO"] + ["s"] * 7
     fill(p, vals, vals)
-    a = score(p, tmp_path / "blind-review.key.json")
+    a = score(p, tmp_path / "blind-review.key.json", 0.8)
     assert a.n == 15
     assert a.useful == pytest.approx(11 / 15)
 
@@ -147,7 +147,7 @@ def test_vazio_cita_linha(tmp_path: Path) -> None:
         csv.writer(f, lineterminator="\n").writerows(rows)
     n_comments = head.count("\n")
     with pytest.raises(ValueError, match=f"linha {n_comments + 3}"):
-        score(p, tmp_path / "blind-review.key.json")
+        score(p, tmp_path / "blind-review.key.json", 0.8)
 
 
 def test_hifen_so_em_linha_sem_evidencia(tmp_path: Path) -> None:
@@ -155,7 +155,7 @@ def test_hifen_so_em_linha_sem_evidencia(tmp_path: Path) -> None:
     p = sample([run], SET, 1, out_dir=tmp_path)
     fill(p, ["s"] * 15, ["-"] * 15)
     with pytest.raises(ValueError, match="cause_in_top3"):
-        score(p, tmp_path / "blind-review.key.json")
+        score(p, tmp_path / "blind-review.key.json", 0.8)
 
 
 @pytest.mark.parametrize(
@@ -165,7 +165,7 @@ def test_validade_12_de_15(tmp_path: Path, wrong_u: int, wrong_c: int, valid: bo
     run = make_run(tmp_path / "run")
     p = sample([run], SET, 1, out_dir=tmp_path)
     fill(p, ["n"] * wrong_u + ["s"] * (15 - wrong_u), ["n"] * wrong_c + ["s"] * (15 - wrong_c))
-    a = score(p, tmp_path / "blind-review.key.json")
+    a = score(p, tmp_path / "blind-review.key.json", 0.8)
     assert a.valid is valid
 
 
@@ -208,9 +208,9 @@ def test_reexportado_por_planilha(tmp_path: Path, delim: str, bom: bool, quoted:
     p = sample([run], SET, 1, out_dir=tmp_path)
     fill(p, ["n", "s", "não"] + ["s"] * 12, ["n", "nao", "s"] + ["s"] * 12)
     key = tmp_path / "blind-review.key.json"
-    want = score(p, key)
+    want = score(p, key, 0.8)
     resave(p, delim, bom, quoted)
-    assert score(p, key) == want
+    assert score(p, key, 0.8) == want
 
 
 def test_tipo_com_poucos_casos(tmp_path: Path) -> None:
@@ -228,3 +228,39 @@ def test_case_id_fora_do_conjunto(tmp_path: Path) -> None:
         f.write_text("\n".join([lines[0].replace(cid, "zzz"), *lines]) + "\n")
     with pytest.raises(ValueError, match="zzz"):
         sample([run], SET, 1, out_dir=tmp_path / "o")
+
+
+def test_all_writes_own_files_and_is_refused_as_validation(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    p15 = sample([run], SET, 1, out_dir=tmp_path)
+    before = (p15.read_text(), (tmp_path / "blind-review.key.json").read_text())
+    pall = sample([run], SET, 1, all_cases=True, out_dir=tmp_path)
+    assert pall.name == "blind-review-all.csv"
+    assert (p15.read_text(), (tmp_path / "blind-review.key.json").read_text()) == before
+    with pytest.raises(ValueError, match="--all"):
+        score(pall, tmp_path / "blind-review-all.key.json", 0.8)
+
+
+def test_threshold_comes_from_gates_file(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    p = sample([run], SET, 1, out_dir=tmp_path)
+    fill(p, ["n"] + ["s"] * 14, ["s"] * 15)  # 14/15 = 0,93
+    args = ["audit", "score", "--csv", str(p), "--key", str(tmp_path / "blind-review.key.json")]
+    gates = tmp_path / "g.yaml"
+    gates.write_text(
+        (ROOT / "gates/g-p1.yaml")
+        .read_text(encoding="utf-8")
+        .replace("judge_agreement_min: 0.80", "judge_agreement_min: 0.99")
+    )
+    assert CliRunner().invoke(app, args).exit_code == 0
+    assert CliRunner().invoke(app, [*args, "--gates", str(gates)]).exit_code == 4
+
+
+def test_review_id_without_verdict_is_value_error(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    p = sample([run], SET, 1, out_dir=tmp_path)
+    fill(p, ["s"] * 15, ["s"] * 15)
+    kept = (run / "verdicts.jsonl").read_text().splitlines()[1:]
+    (run / "verdicts.jsonl").write_text("\n".join(kept) + "\n")
+    with pytest.raises(ValueError, match="sem veredicto"):
+        score(p, tmp_path / "blind-review.key.json", 0.8)

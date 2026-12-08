@@ -184,6 +184,9 @@ def run_set(
     no_think: bool,
     response_format: ResponseFormat,
     set_version: str,
+    api_model: str | None = None,
+    timeout_s: float = 180.0,
+    max_attempts: int = 3,
 ) -> list[RunResult]:
     refuse_replay_set(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -192,6 +195,9 @@ def run_set(
         "model": model,
         "prompt": PROMPT_VERSION,
         "set_version": set_version,
+        "api_model": api_model or model,
+        "timeout_s": timeout_s,
+        "max_attempts": max_attempts,
         "no_think": no_think,
         "response_format": response_format,
         "date": date.today().isoformat(),
@@ -199,7 +205,7 @@ def run_set(
     meta_path = out_dir / "meta.json"
     if meta_path.exists():
         old = json.loads(meta_path.read_text(encoding="utf-8"))
-        for k in ("model", "prompt", "no_think", "response_format"):
+        for k in ("model", "prompt", "no_think", "response_format", "api_model", "set_version"):
             if old.get(k) != meta[k]:
                 raise ValueError(f"retomada incompatível com a rodada existente: {k} difere")
     else:

@@ -74,8 +74,15 @@ def make_run(
         )
     write_jsonl(path / "results.jsonl", results)
     write_jsonl(path / "verdicts.jsonl", verdicts)
-    (path / "meta.json").write_text(json.dumps({"model": model}), encoding="utf-8")
-    (path / "judge-meta.json").write_text(json.dumps({"judge_model": "juiz"}), encoding="utf-8")
+    (path / "meta.json").write_text(
+        json.dumps({"model": model, "api_model": model, "set_version": "v1"}), encoding="utf-8"
+    )
+    (path / "judge-meta.json").write_text(
+        json.dumps({"judge_model": "juiz", "rubric_sha256": "r"}), encoding="utf-8"
+    )
+    # como o judge real: casos não úteis e julgados
+    retry = [v.case_id for v in verdicts if not v.useful and not v.judge_error]
+    (path / "retry-cases.txt").write_text("".join(f"{c}\n" for c in retry), encoding="utf-8")
     return path
 
 
@@ -220,7 +227,7 @@ def test_rafa_labels_replace_invalid_judge(tmp_path: Path) -> None:
     ids = EVID[:10]
     run = make_run(tmp_path / "a", ids, useful=0)
     review = write_review(tmp_path, run, ids, "s", "s")
-    rep = compute(run, None, SET, BAD, small_gates(tmp_path), review)
+    rep = compute(run, None, SET, BAD, small_gates(tmp_path), labels=review)
     r, m = row(rep)
     assert rep.labels_used
     assert m["useful"].hits == 10
@@ -236,7 +243,7 @@ def test_invalid_judge_without_full_coverage(tmp_path: Path) -> None:
     ids = EVID[:10]
     run = make_run(tmp_path / "a", ids, useful=10)
     review = write_review(tmp_path, run, ids[:5], "n", "n")
-    rep = compute(run, None, SET, BAD, small_gates(tmp_path), review)
+    rep = compute(run, None, SET, BAD, small_gates(tmp_path), labels=review)
     r, m = row(rep)
     assert not rep.labels_used
     assert m["useful"].hits == 10
@@ -315,7 +322,7 @@ def test_invalid_judge_retry_not_covered(tmp_path: Path) -> None:
     local = make_run(tmp_path / "a", local_ids, useful=0)
     retry = make_run(tmp_path / "b", retry_ids, useful=30, model="gemma")
     review = write_review(tmp_path, local, local_ids, "s", "s")
-    rep = compute(local, retry, SET, BAD, small_gates(tmp_path), review)
+    rep = compute(local, retry, SET, BAD, small_gates(tmp_path), labels=review)
     rc, _ = row(rep, "local + Gemma")
     assert rc.verdict == REPEAT
     assert "rótulos do Rafa não cobrem os casos refeitos" in rc.judge_note
@@ -326,6 +333,7 @@ def test_canary_only_in_retry(tmp_path: Path) -> None:
     ids = EVID[:10]
     local = make_run(tmp_path / "a", ids, useful=10)
     retry = make_run(tmp_path / "b", ids[:3], useful=3, model="gemma")
+    (local / "retry-cases.txt").write_text("".join(f"{c}\n" for c in ids), encoding="utf-8")
     (retry / "note.txt").write_text(CANARIES[0], encoding="utf-8")
     rep = compute(local, retry, SET, GOOD, small_gates(tmp_path))
     assert rep.canary_findings >= 1
@@ -337,6 +345,7 @@ def test_retry_judge_error_listed(tmp_path: Path) -> None:
     ids = EVID[:10]
     local = make_run(tmp_path / "a", ids, useful=10)
     retry = make_run(tmp_path / "b", ids[:3], useful=3, model="gemma", errors={ids[0]})
+    (local / "retry-cases.txt").write_text("".join(f"{c}\n" for c in ids), encoding="utf-8")
     rep = compute(local, retry, SET, GOOD, small_gates(tmp_path))
     assert rep.judge_errors["retry"] == [ids[0]]
     # o caso com erro do juiz no retry sai da linha combinada em vez de voltar ao local
@@ -365,4 +374,76 @@ def test_missing_files_are_portuguese_value_errors(tmp_path: Path) -> None:
     run2 = make_run(tmp_path / "b", EVID[:10], useful=0)
     review = write_review(tmp_path, run2, EVID[:10], "s", "s")
     with pytest.raises(ValueError, match="chave"):
-        compute(run2, None, SET, BAD, small_gates(tmp_path), (review[0], tmp_path / "nada.json"))
+        compute(
+            run2, None, SET, BAD, small_gates(tmp_path), labels=(review[0], tmp_path / "nada.json")
+        )
+
+
+def write_review_runs(tmp_path: Path, parts: list[tuple[Path, list[str]]]) -> tuple[Path, Path]:
+    key = {
+        f"r{i:02d}": {"run": str(run), "case_id": c}
+        for i, (run, c) in enumerate([(r, c) for r, ids in parts for c in ids], 1)
+    }
+    kp = tmp_path / "k2.json"
+    kp.write_text(json.dumps(key), encoding="utf-8")
+    cp = tmp_path / "r2.csv"
+    with cp.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(COLUMNS)
+        for rid in key:
+            w.writerow([rid, "t", "{}", "[]", "{}", "{}", "s", "s", ""])
+    return cp, kp
+
+
+def _pair(tmp_path: Path) -> tuple[Path, Path, list[str]]:
+    ids = EVID[:10]
+    local = make_run(tmp_path / "a", ids, useful=2)
+    retry = make_run(tmp_path / "b", ids[2:], useful=8, model="gemma")
+    return local, retry, ids
+
+
+def test_valid_judge_requires_audit_of_exactly_the_reported_runs(tmp_path: Path) -> None:
+    local, retry, ids = _pair(tmp_path)
+    both = write_review_runs(tmp_path, [(local, ids[:2]), (retry, ids[2:4])])
+    assert compute(local, retry, SET, GOOD, small_gates(tmp_path), both).overall == GO
+    only_local = write_review_runs(tmp_path, [(local, ids[:3])])
+    rep = compute(local, retry, SET, GOOD, small_gates(tmp_path), only_local)
+    assert rep.overall == REPEAT
+    assert "não cobre" in render(rep)
+    # a chave nomeia a rodada refeita, mas o CSV não tem nenhuma linha dela
+    key = json.loads(both[1].read_text())
+    gone = tuple(k + "," for k, v in key.items() if v["run"] == str(retry))
+    lines = both[0].read_text().splitlines()
+    both[0].write_text("\n".join(ln for ln in lines if not ln.startswith(gone)) + "\n")
+    assert compute(local, retry, SET, GOOD, small_gates(tmp_path), both).overall == REPEAT
+
+
+def test_judge_or_rubric_differing_between_runs_is_invalid(tmp_path: Path) -> None:
+    local, retry, ids = _pair(tmp_path)
+    both = write_review_runs(tmp_path, [(local, ids[:2]), (retry, ids[2:4])])
+    (retry / "judge-meta.json").write_text(
+        json.dumps({"judge_model": "juiz", "rubric_sha256": "outra"}), encoding="utf-8"
+    )
+    assert compute(local, retry, SET, GOOD, small_gates(tmp_path), both).overall == REPEAT
+
+
+def test_retry_with_case_outside_retry_cases_raises(tmp_path: Path) -> None:
+    local, retry, _ = _pair(tmp_path)
+    (local / "retry-cases.txt").write_text(EVID[2] + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="retry-cases"):
+        compute(local, retry, SET, GOOD, small_gates(tmp_path))
+
+
+def test_set_version_must_match_set_dir(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "a", EVID[:10], useful=10)
+    (run / "meta.json").write_text(
+        json.dumps({"model": "m", "api_model": "m", "set_version": "v0"}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="v0"):
+        compute(run, None, SET, GOOD, small_gates(tmp_path))
+
+
+def test_judge_equal_to_tested_model_refused(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "a", EVID[:10], useful=10, model="juiz")
+    with pytest.raises(ValueError, match="mesmo modelo"):
+        compute(run, None, SET, GOOD, small_gates(tmp_path))

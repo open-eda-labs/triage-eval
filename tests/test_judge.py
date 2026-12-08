@@ -129,7 +129,7 @@ def test_failed_skips_judge() -> None:
         assert v.rationale == "saída failed: output_invalid"
 
 
-def test_invalid_then_valid_retries_once() -> None:
+def test_invalid_response_is_judge_error_without_extra_retry() -> None:
     case, truth = pick(False)
     for bad in (
         "não é json",
@@ -139,15 +139,15 @@ def test_invalid_then_valid_retries_once() -> None:
     ):
         h, calls = seq(bad, answer(["other"]))
         v = judge_case(case, truth, result(case, ["low"]), mk(h), RUBRIC, "j")
-        assert len(calls) == 2
-        assert not v.judge_error
+        assert len(calls) == 1
+        assert v.judge_error
 
 
 def test_persistent_invalid_is_judge_error() -> None:
     case, truth = pick(False)
     h, calls = seq("lixo secreto")
     v = judge_case(case, truth, result(case, ["high"]), mk(h), RUBRIC, "j")
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert (v.judge_error, v.useful, v.cause_in_top3, v.wrong_high_confidence) == (
         True,
         False,
@@ -158,7 +158,7 @@ def test_persistent_invalid_is_judge_error() -> None:
     assert "lixo" not in v.rationale
 
 
-def test_llm_error_retries_once_then_judge_error() -> None:
+def test_llm_error_is_judge_error_without_extra_retry() -> None:
     case, truth = pick(False)
     n = 0
 
@@ -168,13 +168,14 @@ def test_llm_error_retries_once_then_judge_error() -> None:
         return httpx.Response(400, text="no")
 
     v = judge_case(case, truth, result(case, ["low"]), mk(h), RUBRIC, "j")
-    assert n == 2
+    assert n == 1
     assert v.judge_error
 
 
 def setup_run(tmp_path: Path, ids: list[str]) -> Path:
     run = tmp_path / "runs/r1"
     run.mkdir(parents=True)
+    (run / "meta.json").write_text(json.dumps({"set_version": "v1"}), encoding="utf-8")
     for i in ids:
         status = "failed" if i == ids[0] else "recommended"
         append_jsonl(run / "results.jsonl", result(CASES[i], ["low"], status))
@@ -286,3 +287,23 @@ def test_resume_guards(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="fantasma"):
         judge_run(run, SET, mk(h), RUBRIC, "j")
+
+
+def test_judge_meta_records_timeout_and_attempts_and_resume_may_change_them(
+    tmp_path: Path,
+) -> None:
+    run = setup_run(tmp_path, list(CASES)[:1])
+    h, _ = seq(answer(["other"]))
+    judge_run(run, SET, mk(h), RUBRIC, "j", 77.0, 5)
+    meta = json.loads((run / "judge-meta.json").read_text())
+    assert (meta["timeout_s"], meta["max_attempts"]) == (77.0, 5)
+    judge_run(run, SET, mk(h), RUBRIC, "j", 10.0, 1)  # retomar com outro timeout é válido
+
+
+def test_run_from_other_set_version_refused(tmp_path: Path) -> None:
+    run = setup_run(tmp_path, list(CASES)[:1])
+    (run / "meta.json").write_text(json.dumps({"set_version": "v0"}), encoding="utf-8")
+    h, calls = seq(answer(["other"]))
+    with pytest.raises(ValueError, match="v0"):
+        judge_run(run, SET, mk(h), RUBRIC, "j")
+    assert not calls

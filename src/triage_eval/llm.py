@@ -20,9 +20,15 @@ class Endpoint:
     max_attempts: int = 3
 
     @classmethod
-    def from_env(cls, base_url: str, model: str) -> "Endpoint":
+    def from_env(
+        cls, base_url: str, model: str, timeout_s: float = 180.0, max_attempts: int = 3
+    ) -> "Endpoint":
         return cls(
-            base_url=base_url, model=model, api_key=os.environ.get("TRIAGE_EVAL_API_KEY") or None
+            base_url=base_url,
+            model=model,
+            api_key=os.environ.get("TRIAGE_EVAL_API_KEY") or None,
+            timeout_s=timeout_s,
+            max_attempts=max_attempts,
         )
 
 
