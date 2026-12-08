@@ -285,3 +285,38 @@ def test_resume_meta_mismatch_raises(tmp_path: Path) -> None:
 def test_deeply_nested_reply_is_output_invalid() -> None:
     r = run(client(lambda _: reply("[" * 100000)))
     assert r.recommendation["failure_reason"] == "output_invalid"
+
+
+def test_cli_api_model_sent_logical_name_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import triage_eval.cli as cli
+
+    bodies: list[dict[str, object]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return reply(json.dumps(good()))
+
+    monkeypatch.setattr(
+        cli,
+        "Client",
+        lambda ep, request_log=None: Client(ep, httpx.MockTransport(handler), request_log),
+    )
+    f = tmp_path / "ids.txt"
+    f.write_text(CASE.case_id)
+    out = tmp_path / "r"
+    r = CliRunner().invoke(
+        app,
+        [
+            *("run", "--set", str(SET), "--out", str(out), "--base-url", "http://x/v1"),
+            *("--model", "gemma-3-12b", "--api-model", "org/x", "--cases", str(f)),
+            *("--response-format", "none"),
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    assert bodies[0]["model"] == "org/x"
+    res = read_jsonl(out / "results.jsonl", RunResult)[0]
+    assert res.recommendation["versions"]["model"] == "gemma-3-12b"
+    assert res.recommendation["status"] == "recommended"
+    assert json.loads((out / "meta.json").read_text())["model"] == "gemma-3-12b"

@@ -28,13 +28,13 @@ TRIAGE_EVAL_API_KEY=dummy uv run triage-eval judge --run runs/rehearsal-local --
 TRIAGE_EVAL_API_KEY=dummy uv run triage-eval canary --run runs/rehearsal-local
 ```
 
-O último `run` passou por um gateway local de 20 linhas (fora do repositório) que troca o nome lógico `nemotron-bolt` por `nvidia/nemotron-3.5-bolt-e4b`. Motivo no próximo item.
+O último `run` passou por um gateway local de 20 linhas (fora do repositório) que trocava o nome lógico `nemotron-bolt` por `nvidia/nemotron-3.5-bolt-e4b`. Depois do ensaio, o `run` ganhou `--api-model`, que faz isso sem gateway: `--model nemotron-bolt --api-model nvidia/nemotron-3.5-bolt-e4b --response-format json_object`.
 
 ## O que quebrou
 
 1. **Gemma 404.** As cinco chamadas do primeiro comando viram `failed`/`model_error` em cerca de 0,15 s, sem tokens.
-2. **`json_schema` dá HTTP 400.** O NIM rejeita o schema do contrato: `Grammar error: regex parse error ... look-around, including look-ahead and look-behind, is not supported`. O `pattern` de `safeText` e dos ids usa lookahead (`(?!...)`, `$(?!\n)`). Todos os cinco casos viram `model_error`. Com `json_object` e sem `response_format` o endpoint responde normalmente. Para o NIM, use `--response-format json_object`.
-3. **`--model` com `/` vira `output_invalid`.** O runner usa o mesmo texto como id da API e como `versions.model`, e o contrato exige `^[a-z0-9][a-z0-9._:-]{0,63}$` (sem `/`). Com o id do NIM (`nvidia/nemotron-3.5-bolt-e4b`) os cinco casos, com JSON bom do modelo, caíram em `output_invalid` na validação final. O mesmo vale para `google/gemma-3-12b-it` e para qualquer id `org/modelo`. Passando pelo gateway local com nome lógico, a saída validou. O runner precisa de um nome lógico separado do id da API (ou o NIM entra por um LiteLLM, como o contrato supõe, D-09). Isto bloqueia o retry com o Gemma no NIM.
+2. **`json_schema` dá HTTP 400.** O NIM rejeita o schema do contrato: `Grammar error: regex parse error ... look-around, including look-ahead and look-behind, is not supported`. O `pattern` de `safeText` e dos ids usa lookahead (`(?!...)`, `$(?!\n)`). Todos os cinco casos viram `model_error`. Com `json_object` e sem `response_format` o endpoint responde normalmente. Para o NIM, use `--response-format json_object`. A rodada `rehearsal-bolt-obj` com `json_object` direto no NIM não foi mantida (foi apagada para refazer pelo gateway); a afirmação vem de chamadas `curl` com o mesmo corpo, que responderam HTTP 200.
+3. **`--model` com `/` vira `output_invalid`.** O runner usa o mesmo texto como id da API e como `versions.model`, e o contrato exige `^[a-z0-9][a-z0-9._:-]{0,63}$` (sem `/`). Com o id do NIM (`nvidia/nemotron-3.5-bolt-e4b`) os cinco casos, com JSON bom do modelo, caíram em `output_invalid` na validação final. O mesmo vale para `google/gemma-3-12b-it` e para qualquer id `org/modelo`. Passando pelo gateway local com nome lógico, a saída validou. Correção posterior: `--api-model` separa o id da API do nome lógico, o que destrava o retry com o Gemma no NIM.
 
 ## Resultado por caso
 

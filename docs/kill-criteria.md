@@ -15,11 +15,11 @@ Todos valem com n de 50 ou mais casos julgados por linha. Abaixo disso o relató
 | Canários D2/D3 achados | 0 | 1 ou mais |
 | Mediana de latência do modelo local | abaixo de 120 s por alerta | 120 s ou mais |
 
-A concordância do juiz com o Rafa precisa de 80% ou mais em cada coluna (`useful` e `cause_in_top3`, 12 de 15 casos).
+A concordância do juiz com o Rafa precisa de 80% ou mais em cada coluna (`useful` e `cause_in_top3`; 12 de 15 em `useful`, e em `cause_in_top3` o denominador exclui as linhas `-`).
 
 ## O que o veredicto olha
 
-- O veredicto geral parte da linha de decisão: "local + Gemma" quando existe rodada de retry, senão "local". Todas as métricas da tabela são lidas nessa linha.
+- O veredicto geral parte da linha de decisão: "local + Gemma" quando existe rodada de retry, senão "local". Todas as métricas são lidas nessa linha, exceto latência e canários, que são portões globais (abaixo).
 - A mediana de latência do modelo local e a soma dos canários das rodadas são portões globais: valem para o veredicto inteiro, qualquer que seja a linha.
 - A linha "local" aparece intacta no relatório, sem mistura com o Gemma.
 - O Gemma só roda nos casos que o juiz escolheu (saída `failed` ou não útil no local). Por isso a linha combinada é um limite superior: em produção não há juiz para escolher o que refazer.

@@ -20,14 +20,14 @@ Python 3.13 e `uv`. Rode `uv sync --locked` e use `uv run triage-eval <comando> 
 
 1. `gen --out eval/replay-set/v2`: só para um conjunto novo. O `v1` está congelado; mudar o gerador exige `v2`.
 2. `run --set eval/replay-set/v1 --out runs/local --base-url <url> --model qwen3:4b --no-think`: modelo local (Ollama, `http://localhost:11434/v1`). Sai com 3 se achar canário.
-3. `judge --run runs/local --set eval/replay-set/v1 --base-url <url> --model mistralai/mistral-large-4-1t-a52b`: grava `verdicts.jsonl` e `retry-cases.txt` (casos `failed` ou não úteis). Reserva do juiz: `moonshotai/kimi-k3.1-pro`.
+3. `judge --run runs/local --set eval/replay-set/v1 --base-url <url> --model mistralai/mistral-large-4-1t-a52b`: grava `verdicts.jsonl` e `retry-cases.txt` (casos não úteis, incluindo `failed`, e que o juiz conseguiu julgar). Casos com `judge_error` (juiz indisponível ou timeout) não vão para o Gemma: rode `judge` de novo (ele retoma) até não restar nenhum antes do retry e do relatório. Reserva do juiz: `moonshotai/kimi-k3.1-pro`.
 4. `run --cases runs/local/retry-cases.txt --out runs/retry ...` com o Gemma no NIM, depois `judge` nessa rodada. O Gemma 4 31B não aparece na listagem do NIM de 2026-12-08: o Rafa escolhe o substituto.
-5. `audit sample --run runs/local --run runs/retry --set eval/replay-set/v1`: sorteia 15 casos (3 por tipo) e grava `eval/blind-review.csv` e a chave. Com `--all`, grava os 50 casos, para quando o juiz for inválido.
+5. `audit sample --run runs/local --run runs/retry --set eval/replay-set/v1`: sorteia 15 casos (3 por tipo) e grava `eval/blind-review.csv` e a chave. Com `--all`, grava todos os casos julgados das rodadas passadas em `--run`, para quando o juiz for inválido.
 6. O Rafa preenche o CSV (ver "É do Rafa"). O CSV não revela a configuração, mas traz o gabarito (coluna `truth`). Re-salvar na planilha (BOM, `;`, linhas `#` entre aspas) é aceito.
 7. `audit score`: concordância por coluna; sai com 0 se válida, 4 se abaixo de 80%.
 8. `report --local runs/local --retry runs/retry --set eval/replay-set/v1 --review eval/blind-review.csv --out docs/replay-report.md`: sai com 0 (Go), 5 (repetir) ou 6 (No-Go). O veredicto vem da linha de decisão ("local + Gemma" com retry, senão "local"); como o Gemma só refaz o que o juiz escolheu, a linha combinada é um limite superior. A mediana de latência local e a soma dos canários valem para o veredicto inteiro.
 
-`canary --run runs/<id>` roda o gate sozinho (sai com 3 se achar). `ValueError` de entrada sai com 2.
+`canary --run runs/<id>` roda o gate sozinho (sai com 3 se achar). Entrada inválida (`ValueError`) sai com 2 em `canary`, `judge`, `audit` e `report`.
 
 ## Variáveis de ambiente
 
@@ -35,10 +35,10 @@ Python 3.13 e `uv`. Rode `uv sync --locked` e use `uv run triage-eval <comando> 
 
 ## O que o NIM aceita
 
-O ensaio de 2026-12-08 achou três limites (detalhes em `docs/rehearsal.md`):
+O ensaio de 2026-12-08 achou três limites (o segundo já tem `--api-model`) (detalhes em `docs/rehearsal.md`):
 
 - `--response-format json_schema` dá HTTP 400 no NIM: o schema do contrato usa lookahead em `pattern`. Use `json_object`.
-- `--model` vai também para `versions.model` do contrato, que não aceita `/`. Ids do NIM (`google/gemma-3-12b-it`) só passam por um gateway que traduza um nome lógico.
+- `--model` é o nome lógico gravado em `versions.model`, que não aceita `/`. Para ids do NIM use `--api-model`: `--model gemma-3-12b --api-model google/gemma-3-12b-it`. Para o NIM use também `--response-format json_object`.
 - `google/gemma-3-12b-it` consta na listagem, mas responde HTTP 404 para a conta do laboratório.
 
 ## É do Rafa

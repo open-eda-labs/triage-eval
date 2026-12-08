@@ -46,6 +46,9 @@ def run(
     out: Annotated[Path, typer.Option(help="Diretório da rodada (runs/<run-id>).")],
     base_url: Annotated[str, typer.Option(help="Base da API compatível com OpenAI.")],
     model: Annotated[str, typer.Option(help="Nome lógico do modelo.")],
+    api_model: Annotated[
+        str | None, typer.Option(help="Id enviado à API (padrão: o mesmo de --model).")
+    ] = None,
     cases: Annotated[Path | None, typer.Option(help="Arquivo com um case_id por linha.")] = None,
     no_think: Annotated[bool, typer.Option(help="Acrescenta /no_think ao pedido.")] = False,
     response_format: Annotated[
@@ -68,7 +71,7 @@ def run(
             )
         selected = [c for c in selected if c.case_id in wanted_set]
     out.mkdir(parents=True, exist_ok=True)
-    endpoint = Endpoint.from_env(base_url, model)
+    endpoint = Endpoint.from_env(base_url, api_model or model)
     with Client(endpoint, request_log=out / "requests.jsonl") as client:
         run_set(
             selected,
