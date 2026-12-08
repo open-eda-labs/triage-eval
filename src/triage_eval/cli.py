@@ -5,6 +5,7 @@ from typing import Annotated
 
 import typer
 
+from triage_eval.audit import sample, score
 from triage_eval.canary import scan_run
 from triage_eval.context import PROMPT_VERSION, load_prompt
 from triage_eval.gen import generate
@@ -116,3 +117,43 @@ def judge(
             raise typer.Exit(2) from None
     if scan_run(run_dir):
         raise typer.Exit(3)
+
+
+audit = typer.Typer(help="Auditoria cega do juiz.", no_args_is_help=True)
+app.add_typer(audit, name="audit")
+
+
+@audit.command("sample")
+def audit_sample(
+    runs: Annotated[list[Path], typer.Option("--run", help="Rodada julgada (repetível).")],
+    set_dir: Annotated[Path, typer.Option("--set", help="Diretório do conjunto de replay.")],
+    seed: Annotated[int, typer.Option(help="Seed do sorteio.")] = 20261208,
+    per_type: Annotated[int, typer.Option(help="Casos por tipo de alerta.")] = 3,
+    all_cases: Annotated[
+        bool, typer.Option("--all", help="Todos os casos (juiz inválido).")
+    ] = False,
+    out_dir: Annotated[Path, typer.Option(help="Diretório de saída.")] = Path("eval"),
+) -> None:
+    """Grava blind-review.csv e blind-review.key.json."""
+    try:
+        typer.echo(str(sample(runs, set_dir, seed, per_type, all_cases, out_dir)))
+    except (ValueError, OSError) as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+
+
+@audit.command("score")
+def audit_score(
+    csv_path: Annotated[Path, typer.Option("--csv", help="CSV preenchido.")] = Path(
+        "eval/blind-review.csv"
+    ),
+    key: Annotated[Path, typer.Option(help="Chave do CSV.")] = Path("eval/blind-review.key.json"),
+) -> None:
+    """Concordância com o juiz; sai com 4 se abaixo de 80% em alguma coluna."""
+    try:
+        a = score(csv_path, key)
+    except (ValueError, OSError) as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"n={a.n} useful={a.useful:.2f} cause_in_top3={a.cause_in_top3:.2f} valid={a.valid}")
+    raise typer.Exit(0 if a.valid else 4)

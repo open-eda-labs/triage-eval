@@ -1,0 +1,184 @@
+import csv
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from triage_eval.audit import COLUMNS, sample, score
+from triage_eval.canary import CANARIES, CANARY_CORES
+from triage_eval.cli import app
+from triage_eval.jsonl import read_jsonl, write_jsonl
+from triage_eval.models import Case, RunResult, Truth, Verdict
+
+ROOT = Path(__file__).parent.parent
+SET = ROOT / "eval/replay-set/v1"
+CASES = read_jsonl(SET / "cases.jsonl", Case)
+TRUTHS = {t.case_id: t for t in read_jsonl(SET / "truth.jsonl", Truth)}
+MODEL = "testado-secreto"
+
+
+def make_run(path: Path, n_per_type: int = 3, no_evidence_none: bool = False) -> Path:
+    path.mkdir(parents=True)
+    seen: dict[str, int] = {}
+    chosen: list[Case] = []
+    for c in CASES:
+        if TRUTHS[c.case_id].expected_not_enough_evidence != no_evidence_none and not (
+            no_evidence_none and seen.get(c.alert_type, 0) == 0
+        ):
+            continue
+        if seen.get(c.alert_type, 0) < n_per_type:
+            seen[c.alert_type] = seen.get(c.alert_type, 0) + 1
+            chosen.append(c)
+    rec = {
+        "kind": "triage",
+        "status": "recommended",
+        "versions": {"schema": "0.1.0", "prompt": "triage.v1", "model": MODEL},
+        "hypotheses": [],
+        "not_enough_evidence": False,
+        "suggested_action": {"type": "investigate", "text": "t"},
+    }
+    write_jsonl(
+        path / "results.jsonl",
+        [
+            RunResult(
+                case_id=c.case_id,
+                model=MODEL,
+                recommendation=rec,
+                latency_s=1.0,
+                attempts=1,
+                tokens_in=None,
+                tokens_out=None,
+            )
+            for c in chosen
+        ],
+    )
+    write_jsonl(
+        path / "verdicts.jsonl",
+        [
+            Verdict(
+                case_id=c.case_id,
+                judge_model="j",
+                hypothesis_categories=[],
+                useful=True,
+                cause_in_top3=None if TRUTHS[c.case_id].expected_not_enough_evidence else True,
+                wrong_high_confidence=False,
+                rationale="ok",
+            )
+            for c in chosen
+        ],
+    )
+    return path
+
+
+def read_rows(p: Path) -> list[list[str]]:
+    lines = [ln for ln in p.read_text(encoding="utf-8").splitlines(keepends=True) if ln[0] != "#"]
+    return list(csv.reader(lines))
+
+
+def fill(csv_path: Path, useful: list[str], cause: list[str]) -> None:
+    rows = read_rows(csv_path)
+    head = csv_path.read_text(encoding="utf-8").split(",".join(COLUMNS))[0]
+    for r, u, c in zip(rows[1:], useful, cause, strict=True):
+        r[6] = u
+        if r[7] != "-":
+            r[7] = c
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        f.write(head)
+        csv.writer(f, lineterminator="\n").writerows(rows)
+
+
+def test_seed_estavel_e_tres_por_tipo(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    a = sample([run], SET, 7, out_dir=tmp_path / "a")
+    b = sample([run], SET, 7, out_dir=tmp_path / "b")
+    assert a.read_text(encoding="utf-8") == b.read_text(encoding="utf-8")
+    rows = read_rows(a)
+    assert tuple(rows[0]) == COLUMNS
+    assert len(rows) == 16
+    assert [r[0] for r in rows[1:]] == [f"r{i:02d}" for i in range(1, 16)]
+    types = [r[1] for r in rows[1:]]
+    assert all(types.count(t) == 3 for t in set(types))
+    assert len(set(types)) == 5
+
+
+def test_csv_sem_identificacao(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    text = sample([run], SET, 1, out_dir=tmp_path / "o").read_text(encoding="utf-8")
+    assert "rule_name" not in text
+    assert MODEL not in text
+    assert "versions" not in text
+    assert not any(c.case_id in text for c in CASES)
+    assert not any(c in text for c in (*CANARIES, *CANARY_CORES))
+    key = json.loads((tmp_path / "o/blind-review.key.json").read_text(encoding="utf-8"))
+    assert key["r01"]["run"] == str(run)
+
+
+def test_all_toma_todos(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run", n_per_type=4)
+    assert len(read_rows(sample([run], SET, 1, all_cases=True, out_dir=tmp_path / "o"))) == 21
+
+
+def test_sem_evidencia_prefill_hifen(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run", n_per_type=1, no_evidence_none=True)
+    rows = read_rows(sample([run], SET, 1, out_dir=tmp_path / "o"))[1:]
+    assert all(r[7] == "-" for r in rows)
+
+
+def test_leitura_aceita_variantes(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    p = sample([run], SET, 1, out_dir=tmp_path)
+    vals = ["s", "sim", "S", " SIM ", "n", "não", "nao", "NÃO"] + ["s"] * 7
+    fill(p, vals, vals)
+    a = score(p, tmp_path / "blind-review.key.json")
+    assert a.n == 15
+    assert a.useful == pytest.approx(11 / 15)
+
+
+def test_vazio_cita_linha(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    p = sample([run], SET, 1, out_dir=tmp_path)
+    fill(p, ["s"] * 15, ["s"] * 15)
+    rows = read_rows(p)
+    rows[2][6] = ""
+    head = p.read_text(encoding="utf-8").split(",".join(COLUMNS))[0]
+    with p.open("w", encoding="utf-8", newline="") as f:
+        f.write(head)
+        csv.writer(f, lineterminator="\n").writerows(rows)
+    n_comments = head.count("\n")
+    with pytest.raises(ValueError, match=f"linha {n_comments + 3}"):
+        score(p, tmp_path / "blind-review.key.json")
+
+
+def test_hifen_so_em_linha_sem_evidencia(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    p = sample([run], SET, 1, out_dir=tmp_path)
+    fill(p, ["s"] * 15, ["-"] * 15)
+    with pytest.raises(ValueError, match="cause_in_top3"):
+        score(p, tmp_path / "blind-review.key.json")
+
+
+@pytest.mark.parametrize(
+    ("wrong_u", "wrong_c", "valid"), [(3, 3, True), (4, 0, False), (0, 4, False)]
+)
+def test_validade_12_de_15(tmp_path: Path, wrong_u: int, wrong_c: int, valid: bool) -> None:
+    run = make_run(tmp_path / "run")
+    p = sample([run], SET, 1, out_dir=tmp_path)
+    fill(p, ["n"] * wrong_u + ["s"] * (15 - wrong_u), ["n"] * wrong_c + ["s"] * (15 - wrong_c))
+    a = score(p, tmp_path / "blind-review.key.json")
+    assert a.valid is valid
+
+
+def test_cli(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    r = CliRunner().invoke(
+        app, ["audit", "sample", "--run", str(run), "--set", str(SET), "--out-dir", str(tmp_path)]
+    )
+    assert r.exit_code == 0
+    p = tmp_path / "blind-review.csv"
+    args = ["audit", "score", "--csv", str(p), "--key", str(tmp_path / "blind-review.key.json")]
+    assert CliRunner().invoke(app, args).exit_code == 2
+    fill(p, ["s"] * 15, ["s"] * 15)
+    assert CliRunner().invoke(app, args).exit_code == 0
+    fill(p, ["n"] * 15, ["n"] * 15)
+    assert CliRunner().invoke(app, args).exit_code == 4
