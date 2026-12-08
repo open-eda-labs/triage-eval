@@ -87,7 +87,11 @@ def canary(
     run_dir: Annotated[Path, typer.Option("--run", help="Diretório da rodada (runs/<run-id>).")],
 ) -> None:
     """Varre a rodada atrás de canários; sai com 3 se achar algum (nunca imprime o valor)."""
-    findings = scan_run(run_dir)
+    try:
+        findings = scan_run(run_dir)
+    except ValueError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
     for f in findings:
         typer.echo(f"{f.path}:{f.line} {f.canary}")
     raise typer.Exit(3 if findings else 0)

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -5,6 +6,7 @@ from typer.testing import CliRunner
 
 from triage_eval.canary import CANARIES, CANARY_CORES, Finding, scan, scan_run
 from triage_eval.cli import app
+from triage_eval.run import run_set
 
 
 def test_scan_full_and_core(tmp_path: Path) -> None:
@@ -48,3 +50,59 @@ def test_cli_never_prints_value(tmp_path: Path) -> None:
 
 def test_cli_clean_exit_zero(tmp_path: Path) -> None:
     assert CliRunner().invoke(app, ["canary", "--run", str(tmp_path)]).exit_code == 0
+
+
+def test_encoded_slash_forms(tmp_path: Path) -> None:
+    f = tmp_path / "a.txt"
+    f.write_text("11.222.333%2f0001-81\n11.222.333%2F0001-81\n11.222.333\\u002f0001-81\n")
+    assert [x.line for x in scan([f])] == [1, 2, 3]
+
+
+def test_missing_dir_fails_closed(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="inexistente"):
+        scan_run(tmp_path / "typo")
+    res = CliRunner().invoke(app, ["canary", "--run", str(tmp_path / "typo")])
+    assert res.exit_code == 2
+
+
+def test_ancestor_and_symlink_skip_replay_set(tmp_path: Path) -> None:
+    rs = tmp_path / "eval" / "replay-set" / "v1"
+    rs.mkdir(parents=True)
+    (rs / "cases.jsonl").write_text(CANARIES[0], encoding="utf-8")
+    assert scan_run(tmp_path) == []
+    run = tmp_path / "runs" / "r1"
+    run.mkdir(parents=True)
+    (run / "link.jsonl").symlink_to(rs / "cases.jsonl")
+    assert scan_run(run) == []
+
+
+def test_run_set_writes_canary_json(tmp_path: Path) -> None:
+    from test_run import CASES, PROMPT, REG, _kw, client, good, ok
+
+    doc = good(suggested_action={"type": "investigate", "text": CANARIES[2]})
+    with client(ok(doc)) as c:
+        run_set(CASES[:1], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    assert json.loads((tmp_path / "canary.json").read_text()) == {"findings": 1}
+
+
+def test_run_set_refuses_replay_set(tmp_path: Path) -> None:
+    from test_run import CASES, PROMPT, REG, _kw, client, good, ok
+
+    with client(ok(good())) as c, pytest.raises(ValueError, match="replay-set"):
+        run_set(CASES[:1], tmp_path / "eval" / "replay-set" / "x", c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+
+
+def test_cli_run_exits_3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import triage_eval.cli as cli
+
+    out = tmp_path / "r"
+    monkeypatch.setattr(
+        cli, "run_set", lambda *a, **k: (out / "x.jsonl").write_text(CANARIES[0]) and []
+    )
+    from test_run import SET
+
+    res = CliRunner().invoke(
+        app,
+        ["run", "--set", str(SET), "--out", str(out), "--base-url", "http://x/v1", "--model", "m"],
+    )
+    assert res.exit_code == 3

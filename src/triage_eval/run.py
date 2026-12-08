@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
-from triage_eval.canary import scan_run
+from triage_eval.canary import refuse_replay_set, scan_run
 from triage_eval.context import PROMPT_VERSION, build_messages, model_output_schema
 from triage_eval.contract import validate_recommendation
 from triage_eval.jsonl import append_jsonl
@@ -183,6 +183,7 @@ def run_set(
     response_format: ResponseFormat,
     set_version: str,
 ) -> list[RunResult]:
+    refuse_replay_set(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     results_path = out_dir / "results.jsonl"
     meta = {

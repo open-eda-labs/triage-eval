@@ -25,7 +25,10 @@ _NEEDLES: tuple[tuple[str, str], ...] = (
     *zip(_LABELS, CANARIES, strict=True),
     *zip(_LABELS, CANARY_CORES, strict=True),
     # Alguns escritores de JSON escapam a barra.
-    ("CNPJ", CANARY_CORES[1].replace("/", "\\/")),
+    *(
+        ("CNPJ", CANARY_CORES[1].replace("/", e))
+        for e in ("\\/", "%2F", "%2f", "\\u002f", "\\u002F")
+    ),
 )
 
 
@@ -46,8 +49,20 @@ def scan(paths: Iterable[Path]) -> list[Finding]:
     return found
 
 
-def scan_run(run_dir: Path) -> list[Finding]:
-    parts = run_dir.resolve().parts
-    if any(a == "eval" and b == "replay-set" for a, b in itertools.pairwise(parts)):
+def _in_replay_set(path: Path) -> bool:
+    parts = path.resolve().parts
+    return any(a == "eval" and b == "replay-set" for a, b in itertools.pairwise(parts))
+
+
+def refuse_replay_set(run_dir: Path) -> None:
+    if _in_replay_set(run_dir):
         raise ValueError("o conjunto congelado eval/replay-set não pode ser varrido como rodada")
-    return scan(sorted(p for p in run_dir.rglob("*") if p.is_file()))
+
+
+def scan_run(run_dir: Path) -> list[Finding]:
+    """Varre a rodada; arquivos que resolvem para dentro de eval/replay-set são ignorados."""
+    if not run_dir.is_dir():
+        raise ValueError(f"diretório da rodada inexistente: {run_dir}")
+    refuse_replay_set(run_dir)
+    files = (p for p in run_dir.rglob("*") if p.is_file() and not _in_replay_set(p))
+    return scan(sorted(files))
