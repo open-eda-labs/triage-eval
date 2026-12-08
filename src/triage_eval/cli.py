@@ -9,6 +9,7 @@ from triage_eval.canary import scan_run
 from triage_eval.context import PROMPT_VERSION, load_prompt
 from triage_eval.gen import generate
 from triage_eval.jsonl import read_jsonl, write_jsonl
+from triage_eval.judge import judge_run
 from triage_eval.llm import Client, Endpoint
 from triage_eval.models import Case
 from triage_eval.queries import QueryRegistry
@@ -95,3 +96,19 @@ def canary(
     for f in findings:
         typer.echo(f"{f.path}:{f.line} {f.canary}")
     raise typer.Exit(3 if findings else 0)
+
+
+@app.command()
+def judge(
+    run_dir: Annotated[Path, typer.Option("--run", help="Diretório da rodada (runs/<run-id>).")],
+    set_dir: Annotated[Path, typer.Option("--set", help="Diretório do conjunto de replay.")],
+    base_url: Annotated[str, typer.Option(help="Base da API compatível com OpenAI.")],
+    model: Annotated[str, typer.Option(help="Modelo juiz.")],
+    rubric: Annotated[Path, typer.Option(help="Arquivo da rubrica.")] = Path("prompts/judge.v1.md"),
+) -> None:
+    """Julga results.jsonl e grava verdicts.jsonl, retry-cases.txt e judge-requests.jsonl."""
+    endpoint = Endpoint.from_env(base_url, model)
+    with Client(endpoint, request_log=run_dir / "judge-requests.jsonl") as client:
+        judge_run(run_dir, set_dir, client, load_prompt(rubric), model)
+    if scan_run(run_dir):
+        raise typer.Exit(3)

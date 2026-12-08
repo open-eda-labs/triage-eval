@@ -8,6 +8,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
+from pydantic import BaseModel
+
 from triage_eval.canary import refuse_replay_set, scan_run
 from triage_eval.context import PROMPT_VERSION, build_messages, model_output_schema
 from triage_eval.contract import validate_recommendation
@@ -140,12 +142,12 @@ def run_case(
     )
 
 
-def _load_done(path: Path) -> list[RunResult]:
-    """Lê results.jsonl para retomar; descarta só a última linha se foi truncada."""
+def _load_done[T: BaseModel](path: Path, model: type[T]) -> list[T]:
+    """Lê um JSONL para retomar; descarta só a última linha se foi truncada."""
     if not path.exists():
         return []
     data = path.read_bytes()
-    done: list[RunResult] = []
+    done: list[T] = []
     good_end = 0
     pos = 0
     lines = data.splitlines(keepends=True)
@@ -155,10 +157,10 @@ def _load_done(path: Path) -> list[RunResult]:
             good_end = pos
             continue
         try:
-            done.append(RunResult.model_validate_json(raw))
+            done.append(model.model_validate_json(raw))
         except ValueError:
             if i != len(lines) - 1:
-                raise ValueError(f"results.jsonl corrompido na linha {i + 1}") from None
+                raise ValueError(f"{path.name} corrompido na linha {i + 1}") from None
             break
         good_end = pos
         if not raw.endswith(b"\n"):  # última linha válida sem quebra: completa antes de anexar
@@ -202,7 +204,7 @@ def run_set(
                 raise ValueError(f"retomada incompatível com a rodada existente: {k} difere")
     else:
         meta_path.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
-    done = _load_done(results_path)
+    done = _load_done(results_path, RunResult)
     seen = {r.case_id for r in done}
     for case in cases:
         if case.case_id in seen:
