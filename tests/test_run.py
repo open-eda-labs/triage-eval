@@ -409,3 +409,9 @@ def test_run_set_creates_nested_out_dir_and_meta_is_sorted(tmp_path: Path) -> No
         assert text == json.dumps(json.loads(text), sort_keys=True) + "\n"
     assert json.loads((out / "meta.json").read_text())["api_model"] == "m"
     assert (out / "canary.json").read_text() == '{"findings": 0}\n'
+
+
+@pytest.mark.parametrize("hyps", [5, "x", {}, [5], [{"cause": "x"}], [{"evidence": 5}]])
+def test_malformed_hypotheses_are_output_invalid(hyps: object) -> None:
+    r = run(client(ok(good(hypotheses=hyps))))
+    assert r.recommendation["failure_reason"] == "output_invalid"

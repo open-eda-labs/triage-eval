@@ -70,31 +70,41 @@ def _failed(case: Case, model: str, reason: str) -> dict[str, Any]:
     }
 
 
+def _ref_ok(ref: Any, allowed: set[tuple[str, str]], registry: QueryRegistry) -> bool:
+    coll = ref.get("collector") if isinstance(ref, dict) else None
+    qid = ref.get("query_id") if isinstance(ref, dict) else None
+    return (
+        isinstance(coll, str)
+        and isinstance(qid, str)
+        and (coll, qid) in allowed
+        and registry.known(coll, qid)
+    )
+
+
+def _hypotheses_ok(hyps: list[Any], allowed: set[tuple[str, str]], registry: QueryRegistry) -> bool:
+    for h in hyps:
+        evs = h.get("evidence") if isinstance(h, dict) else None
+        if not isinstance(evs, list) or not all(_ref_ok(r, allowed, registry) for r in evs):
+            return False
+    return True
+
+
+def _part_ok(part: Any, case: Case, registry: QueryRegistry) -> bool:
+    """A parte do modelo tem as chaves certas e só cita evidência do caso e do registro."""
+    if not isinstance(part, dict) or set(part) != MODEL_KEYS:
+        return False
+    hyps = part["hypotheses"]
+    allowed = {(e.collector, e.query_id) for e in case.evidence}
+    return isinstance(hyps, list) and _hypotheses_ok(hyps, allowed, registry)
+
+
 def _assemble(case: Case, registry: QueryRegistry, model: str, text: str) -> dict[str, Any]:
     try:
         part = _parse_model_json(text)
     except (ValueError, RecursionError):  # saída do modelo não é confiável
         return _failed(case, model, "output_invalid")
-    if not isinstance(part, dict) or set(part) != MODEL_KEYS:
+    if not _part_ok(part, case, registry):
         return _failed(case, model, "output_invalid")
-    allowed = {(e.collector, e.query_id) for e in case.evidence}
-    hyps = part["hypotheses"]
-    if not isinstance(hyps, list):
-        return _failed(case, model, "output_invalid")
-    for h in hyps:
-        evs = h.get("evidence") if isinstance(h, dict) else None
-        if not isinstance(evs, list):
-            return _failed(case, model, "output_invalid")
-        for ref in evs:
-            coll = ref.get("collector") if isinstance(ref, dict) else None
-            qid = ref.get("query_id") if isinstance(ref, dict) else None
-            if not (
-                isinstance(coll, str)
-                and isinstance(qid, str)
-                and (coll, qid) in allowed
-                and registry.known(coll, qid)
-            ):
-                return _failed(case, model, "output_invalid")
     doc = {**_base(case, model), "status": "recommended", **part}
     if validate_recommendation(doc):
         return _failed(case, model, "output_invalid")
@@ -190,11 +200,12 @@ def run_set(
     refuse_replay_set(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     results_path = out_dir / "results.jsonl"
+    sent_model = api_model or model
     meta = {
         "model": model,
         "prompt": PROMPT_VERSION,
         "set_version": set_version,
-        "api_model": api_model or model,
+        "api_model": sent_model,
         "timeout_s": timeout_s,
         "max_attempts": max_attempts,
         "no_think": no_think,

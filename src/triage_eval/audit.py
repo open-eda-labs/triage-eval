@@ -51,6 +51,74 @@ def _cell(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+Pooled = tuple[Path, RunResult, Verdict]
+
+
+def _pool(
+    verdict_runs: list[Path], cases: dict[str, Case], truths: dict[str, Truth], set_dir: Path
+) -> list[Pooled]:
+    pool: list[Pooled] = []
+    for run in verdict_runs:
+        results = {r.case_id: r for r in read_jsonl(run / "results.jsonl", RunResult)}
+        for v in read_jsonl(run / "verdicts.jsonl", Verdict):
+            if v.case_id not in cases or v.case_id not in truths:
+                raise ValueError(f"case_id {v.case_id} de {run} não existe no conjunto {set_dir}")
+            if not v.judge_error and v.case_id in results:
+                pool.append((run, results[v.case_id], v))
+    pool.sort(key=lambda p: (str(p[0]), p[1].case_id))
+    return pool
+
+
+def _per_type(
+    pool: list[Pooled], cases: dict[str, Case], per_type: int, rng: random.Random
+) -> list[Pooled]:
+    by_type: dict[str, list[Pooled]] = defaultdict(list)
+    for p in pool:
+        by_type[cases[p[1].case_id].alert_type].append(p)
+    for t, items in by_type.items():
+        if len(items) < per_type:
+            raise ValueError(f"tipo {t}: só {len(items)} casos elegíveis, pedidos {per_type}")
+    return [p for t in sorted(by_type) for p in rng.sample(by_type[t], per_type)]
+
+
+def _review_row(rid: str, case: Case, truth: Truth, res: RunResult, ver: Verdict) -> list[str]:
+    # sem rule_name, como no pedido ao juiz
+    event = _cell({k: v for k, v in case.alert_event["data"].items() if k != "rule_name"})
+    evidence = _cell([e.model_dump() for e in case.evidence])
+    recommendation = _cell({k: res.recommendation[k] for k in REC_KEYS if k in res.recommendation})
+    answer = _cell(
+        {
+            "cause_category": truth.cause_category,
+            "cause": truth.cause,
+            "acceptable_actions": truth.acceptable_actions,
+            "expected_not_enough_evidence": truth.expected_not_enough_evidence,
+        }
+    )
+    cause = NO_VALUE if ver.cause_in_top3 is None else ""
+    return [rid, case.alert_type, event, evidence, recommendation, answer, "", cause, ""]
+
+
+def _write_review(
+    csv_path: Path,
+    chosen: list[Pooled],
+    cases: dict[str, Case],
+    truths: dict[str, Truth],
+    all_cases: bool,
+) -> dict[str, dict[str, str]]:
+    key: dict[str, dict[str, str]] = {}
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        f.write("\n".join(DEFINITIONS) + "\n")
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(COLUMNS)
+        for i, (run, res, ver) in enumerate(chosen, 1):
+            rid = f"r{i:02d}"
+            key[rid] = {"run": str(run), "case_id": res.case_id}
+            if all_cases:
+                key[rid]["scope"] = "all"  # score recusa: o CSV --all não valida o juiz
+            w.writerow(_review_row(rid, cases[res.case_id], truths[res.case_id], res, ver))
+    return key
+
+
 def sample(
     verdict_runs: list[Path],
     set_dir: Path,
@@ -61,65 +129,16 @@ def sample(
 ) -> Path:
     cases = {c.case_id: c for c in read_jsonl(set_dir / "cases.jsonl", Case)}
     truths = {t.case_id: t for t in read_jsonl(set_dir / "truth.jsonl", Truth)}
-    pool: list[tuple[Path, RunResult, Verdict]] = []
-    for run in verdict_runs:
-        results = {r.case_id: r for r in read_jsonl(run / "results.jsonl", RunResult)}
-        for v in read_jsonl(run / "verdicts.jsonl", Verdict):
-            if v.case_id not in cases or v.case_id not in truths:
-                raise ValueError(f"case_id {v.case_id} de {run} não existe no conjunto {set_dir}")
-            if not v.judge_error and v.case_id in results:
-                pool.append((run, results[v.case_id], v))
-    pool.sort(key=lambda p: (str(p[0]), p[1].case_id))
+    pool = _pool(verdict_runs, cases, truths, set_dir)
     rng = random.Random(seed)
-    if all_cases:
-        chosen = pool
-    else:
-        by_type: dict[str, list[tuple[Path, RunResult, Verdict]]] = defaultdict(list)
-        for p in pool:
-            by_type[cases[p[1].case_id].alert_type].append(p)
-        for t, items in by_type.items():
-            if len(items) < per_type:
-                raise ValueError(f"tipo {t}: só {len(items)} casos elegíveis, pedidos {per_type}")
-        chosen = [p for t in sorted(by_type) for p in rng.sample(by_type[t], per_type)]
+    chosen = pool if all_cases else _per_type(pool, cases, per_type, rng)
     rng.shuffle(chosen)
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = "blind-review-all" if all_cases else "blind-review"
     csv_path = out_dir / f"{stem}.csv"
-    key: dict[str, dict[str, str]] = {}
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        f.write("\n".join(DEFINITIONS) + "\n")
-        w = csv.writer(f, lineterminator="\n")
-        w.writerow(COLUMNS)
-        for i, (run, res, ver) in enumerate(chosen, 1):
-            case, truth = cases[res.case_id], truths[res.case_id]
-            rid = f"r{i:02d}"
-            key[rid] = {"run": str(run), "case_id": case.case_id}
-            if all_cases:
-                key[rid]["scope"] = "all"  # score recusa: o CSV --all não valida o juiz
-            w.writerow(
-                [
-                    rid,
-                    case.alert_type,
-                    # sem rule_name, como no pedido ao juiz
-                    _cell({k: v for k, v in case.alert_event["data"].items() if k != "rule_name"}),
-                    _cell([e.model_dump() for e in case.evidence]),
-                    _cell({k: res.recommendation[k] for k in REC_KEYS if k in res.recommendation}),
-                    _cell(
-                        {
-                            "cause_category": truth.cause_category,
-                            "cause": truth.cause,
-                            "acceptable_actions": truth.acceptable_actions,
-                            "expected_not_enough_evidence": truth.expected_not_enough_evidence,
-                        }
-                    ),
-                    "",
-                    NO_VALUE if ver.cause_in_top3 is None else "",
-                    "",
-                ]
-            )
-    (out_dir / f"{stem}.key.json").write_text(
-        json.dumps(key, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8"
-    )
+    key = _write_review(csv_path, chosen, cases, truths, all_cases)
+    key_text = json.dumps(key, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    (out_dir / f"{stem}.key.json").write_text(key_text, encoding="utf-8")
     return csv_path
 
 
@@ -148,43 +167,56 @@ def _records(path: Path) -> Iterator[tuple[int, list[str]]]:
     raise ValueError(f"cabeçalho não encontrado em {path} (esperado: {','.join(COLUMNS)})")
 
 
-def score(csv_path: Path, key_path: Path, threshold: float) -> Agreement:
-    key: dict[str, dict[str, str]] = json.loads(key_path.read_text(encoding="utf-8"))
-    if any(k.get("scope") == "all" for k in key.values()):
-        raise ValueError(
-            f"{key_path} é da auditoria --all: ela não valida o juiz; use o CSV de 15 casos"
-        )
-    verdicts: dict[tuple[str, str], Verdict] = {}
-    n = u_ok = c_ok = c_n = 0
-    header = False
-    for line, row in _records(csv_path):
-        if not header:
-            if tuple(row) != COLUMNS:
-                raise ValueError(f"linha {line}: cabeçalho inesperado")
-            header = True
-            continue
+def _data_rows(
+    csv_path: Path, key: dict[str, dict[str, str]]
+) -> Iterator[tuple[int, dict[str, str]]]:
+    """Linhas de dados do CSV, já conferidas contra o cabeçalho e a chave."""
+    rows = _records(csv_path)
+    line, head = next(rows)  # _records sempre entrega o cabeçalho primeiro
+    if tuple(head) != COLUMNS:
+        raise ValueError(f"linha {line}: cabeçalho inesperado")
+    for line, row in rows:
         try:
             rec = dict(zip(COLUMNS, row, strict=True))
         except ValueError:
             raise ValueError(f"linha {line}: número de colunas inesperado") from None
         if rec["review_id"] not in key:
             raise ValueError(f"linha {line}: review_id {rec['review_id']!r} fora da chave")
-        k = key[rec["review_id"]]
-        if (k["run"], k["case_id"]) not in verdicts:
-            for v in read_jsonl(Path(k["run"]) / "verdicts.jsonl", Verdict):
-                verdicts[(k["run"], v.case_id)] = v
-        if (k["run"], k["case_id"]) not in verdicts:
-            raise ValueError(
-                f"linha {line}: caso {k['case_id']} sem veredicto em {k['run']}/verdicts.jsonl"
-            )
-        v = verdicts[(k["run"], k["case_id"])]
+        yield line, rec
+
+
+def _verdict_of(k: dict[str, str], line: int, verdicts: dict[tuple[str, str], Verdict]) -> Verdict:
+    """Veredicto do caso da chave; lê o `verdicts.jsonl` da rodada na primeira vez que a vê."""
+    ident = (k["run"], k["case_id"])
+    if ident not in verdicts:
+        for v in read_jsonl(Path(k["run"]) / "verdicts.jsonl", Verdict):
+            verdicts[(k["run"], v.case_id)] = v
+    if ident not in verdicts:
+        raise ValueError(
+            f"linha {line}: caso {k['case_id']} sem veredicto em {k['run']}/verdicts.jsonl"
+        )
+    return verdicts[ident]
+
+
+def _refuse_all(key: dict[str, dict[str, str]], key_path: Path) -> None:
+    if any(k.get("scope") == "all" for k in key.values()):
+        raise ValueError(
+            f"{key_path} é da auditoria --all: ela não valida o juiz; use o CSV de 15 casos"
+        )
+
+
+def score(csv_path: Path, key_path: Path, threshold: float) -> Agreement:
+    key: dict[str, dict[str, str]] = json.loads(key_path.read_text(encoding="utf-8"))
+    _refuse_all(key, key_path)
+    verdicts: dict[tuple[str, str], Verdict] = {}
+    n = u_ok = c_ok = c_n = 0
+    for line, rec in _data_rows(csv_path, key):
+        v = _verdict_of(key[rec["review_id"]], line, verdicts)
         n += 1
         u_ok += _parse(rec["useful"], line, "useful") == v.useful
         if v.cause_in_top3 is not None:
             c_n += 1
             c_ok += _parse(rec["cause_in_top3"], line, "cause_in_top3") == v.cause_in_top3
-    if not header:
-        raise ValueError("CSV sem cabeçalho")
     useful = u_ok / n if n else 0.0
     cause = c_ok / c_n if c_n else 1.0
     return Agreement(n, useful, cause, useful >= threshold and cause >= threshold, u_ok, c_ok, c_n)

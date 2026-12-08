@@ -312,6 +312,36 @@ def _hex(rng: random.Random, bits: int) -> str:
     return f"{rng.getrandbits(bits) | 1:0{bits // 4}x}"
 
 
+def _pick_insufficient(
+    rng: random.Random, registry: QueryRegistry, rule_id: str, atype: AlertType
+) -> dict[str, str]:
+    picked: dict[str, str] = {}  # query_id -> template
+    for _, qid in rng.sample(registry.queries_for(rule_id), 3):
+        picked[qid] = EMPTY if qid == ALERT_QID[atype] else rng.choice([NORMAL[qid], EMPTY])
+    return picked
+
+
+def _pick_signals(
+    rng: random.Random,
+    registry: QueryRegistry,
+    rule_id: str,
+    atype: AlertType,
+    kind: str,
+    cause: str,
+) -> dict[str, str]:
+    picked: dict[str, str] = {}  # query_id -> template
+    picked.update(SIGNALS[atype][cause][:3])
+    if kind == "distractor":
+        qid, text = DISTRACTORS[atype][cause]
+        picked[qid] = text
+    if len(picked) < 3:
+        free = [
+            q for _, q in registry.queries_for(rule_id) if q not in picked and q != ALERT_QID[atype]
+        ]
+        picked[rng.choice(free)] = ""
+    return picked
+
+
 def _evidence(
     rng: random.Random,
     registry: QueryRegistry,
@@ -320,23 +350,10 @@ def _evidence(
     kind: str,
     cause: str,
 ) -> list[Evidence]:
-    sigs = SIGNALS[atype]
-    picked: dict[str, str] = {}  # query_id -> template
     if kind == "insufficient":
-        for _, qid in rng.sample(registry.queries_for(rule_id), 3):
-            picked[qid] = EMPTY if qid == ALERT_QID[atype] else rng.choice([NORMAL[qid], EMPTY])
+        picked = _pick_insufficient(rng, registry, rule_id, atype)
     else:
-        picked.update(sigs[cause][:3])
-        if kind == "distractor":
-            qid, text = DISTRACTORS[atype][cause]
-            picked[qid] = text
-        if len(picked) < 3:
-            free = [
-                q
-                for _, q in registry.queries_for(rule_id)
-                if q not in picked and q != ALERT_QID[atype]
-            ]
-            picked[rng.choice(free)] = ""
+        picked = _pick_signals(rng, registry, rule_id, atype, kind, cause)
     out: list[Evidence] = []
     for collector, qid in registry.queries_for(rule_id):
         if qid in picked:

@@ -32,6 +32,9 @@ class Endpoint:
         )
 
 
+Kind = Literal["model_error", "timeout"]
+
+
 @dataclass(frozen=True)
 class ChatResult:
     text: str
@@ -45,7 +48,7 @@ class LLMError(Exception):
     def __init__(
         self,
         message: str,
-        kind: Literal["model_error", "timeout"],
+        kind: Kind,
         attempts: int,
         latency_s: float,
     ):
@@ -99,14 +102,30 @@ class Client:
             f.flush()
             os.fsync(f.fileno())
 
+    def _attempt(
+        self, url: str, body: dict[str, Any], headers: dict[str, str], attempts: int, start: float
+    ) -> ChatResult | tuple[Kind, str]:
+        """Uma tentativa: o resultado, ou (tipo, motivo) se vale repetir; erro fatal levanta."""
+        try:
+            resp = self._http.post(url, json=body, headers=headers)
+        except httpx.TimeoutException:
+            return "timeout", "tempo esgotado na requisição"
+        except httpx.TransportError as e:
+            return "model_error", f"falha de transporte: {type(e).__name__}"
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            msg = f"erro de HTTP não repetível: {type(e).__name__}"
+            raise LLMError(msg, "model_error", attempts, self._clock() - start) from None
+        if resp.status_code == 429 or resp.status_code >= 500:
+            return "model_error", f"HTTP {resp.status_code}: {self._snippet(resp)}"
+        if resp.status_code >= 400:
+            msg = f"HTTP {resp.status_code}: {self._snippet(resp)}"
+            raise LLMError(msg, "model_error", attempts, self._clock() - start)
+        return self._parse(resp, attempts, self._clock() - start)
+
     def chat(
         self, messages: list[dict[str, str]], response_format: dict[str, Any] | None
     ) -> ChatResult:
-        body: dict[str, Any] = {
-            "model": self._ep.model,
-            "messages": messages,
-            "temperature": 0,
-        }
+        body: dict[str, Any] = {"model": self._ep.model, "messages": messages, "temperature": 0}
         if response_format is not None:
             body["response_format"] = response_format
         headers = {"Content-Type": "application/json"}
@@ -115,33 +134,18 @@ class Client:
         url = self._ep.base_url.rstrip("/") + "/chat/completions"
 
         start = self._clock()
-        last = "sem tentativas"
-        kind: Literal["model_error", "timeout"] = "model_error"
+        failure: tuple[Kind, str] = ("model_error", "sem tentativas")
         attempts = 0
         while attempts < self._ep.max_attempts:
             if attempts:
                 self._sleep(0.5 * 2 ** (attempts - 1))
             attempts += 1
             self._log_request(body)
-            try:
-                resp = self._http.post(url, json=body, headers=headers)
-            except httpx.TimeoutException:
-                kind, last = "timeout", "tempo esgotado na requisição"
-                continue
-            except httpx.TransportError as e:
-                kind, last = "model_error", f"falha de transporte: {type(e).__name__}"
-                continue
-            except (httpx.HTTPError, httpx.InvalidURL) as e:
-                msg = f"erro de HTTP não repetível: {type(e).__name__}"
-                raise LLMError(msg, "model_error", attempts, self._clock() - start) from None
-            kind = "model_error"
-            if resp.status_code == 429 or resp.status_code >= 500:
-                last = f"HTTP {resp.status_code}: {self._snippet(resp)}"
-                continue
-            if resp.status_code >= 400:
-                msg = f"HTTP {resp.status_code}: {self._snippet(resp)}"
-                raise LLMError(msg, "model_error", attempts, self._clock() - start)
-            return self._parse(resp, attempts, self._clock() - start)
+            outcome = self._attempt(url, body, headers, attempts, start)
+            if isinstance(outcome, ChatResult):
+                return outcome
+            failure = outcome
+        kind, last = failure
         msg = f"falhou após {attempts} tentativas: {last}"
         raise LLMError(msg, kind, attempts, self._clock() - start)
 

@@ -19,10 +19,11 @@ JUDGE_FORMAT = {"type": "json_object"}
 def _messages(case: Case, truth: Truth, result: RunResult, rubric: str) -> list[dict[str, str]]:
     # Nunca raw, versions nem RunResult.model: o juiz não sabe qual modelo gerou a saída.
     rec = result.recommendation
+    data = {k: v for k, v in case.alert_event["data"].items() if k != "rule_name"}
     block = {
         "alert_type": case.alert_type,
         "categories": list(CAUSE_CATEGORIES[case.alert_type]),
-        "data": {k: v for k, v in case.alert_event["data"].items() if k != "rule_name"},
+        "data": data,
         "evidence": [e.model_dump() for e in case.evidence],
         "truth": {
             "cause_category": truth.cause_category,
@@ -38,6 +39,18 @@ def _messages(case: Case, truth: Truth, result: RunResult, rubric: str) -> list[
     return [{"role": "system", "content": rubric}, {"role": "user", "content": user}]
 
 
+def _categories_ok(cats: Any, allowed: set[str], n_hyps: int) -> bool:
+    return (
+        isinstance(cats, list)
+        and len(cats) == n_hyps
+        and all(isinstance(c, str) and c in allowed for c in cats)
+    )
+
+
+def _useful_and_why_ok(useful: Any, why: Any) -> bool:
+    return isinstance(useful, bool) and isinstance(why, str) and len(why) <= MAX_RATIONALE
+
+
 def _valid(text: str, allowed: set[str], n_hyps: int) -> dict[str, Any] | None:
     try:
         out = _parse_model_json(text)
@@ -45,14 +58,9 @@ def _valid(text: str, allowed: set[str], n_hyps: int) -> dict[str, Any] | None:
         return None
     if not isinstance(out, dict) or set(out) != JUDGE_KEYS:
         return None
-    cats, useful, why = out["hypothesis_categories"], out["useful"], out["rationale"]
-    if not isinstance(cats, list) or len(cats) != n_hyps:
+    if not _categories_ok(out["hypothesis_categories"], allowed, n_hyps):
         return None
-    if not all(isinstance(c, str) and c in allowed for c in cats):
-        return None
-    if not isinstance(useful, bool) or not isinstance(why, str) or len(why) > MAX_RATIONALE:
-        return None
-    return out
+    return out if _useful_and_why_ok(out["useful"], out["rationale"]) else None
 
 
 def _error(case_id: str, judge_model: str, reason: str) -> Verdict:
@@ -107,6 +115,44 @@ def judge_case(
     )
 
 
+def _load_inputs(
+    run_dir: Path, set_dir: Path
+) -> tuple[dict[str, Case], dict[str, Truth], list[RunResult]]:
+    results_path = run_dir / "results.jsonl"
+    if not results_path.exists():
+        raise ValueError(f"results.jsonl inexistente em {run_dir}")
+    cases = {c.case_id: c for c in read_jsonl(set_dir / "cases.jsonl", Case)}
+    truths = {t.case_id: t for t in read_jsonl(set_dir / "truth.jsonl", Truth)}
+    results = read_jsonl(results_path, RunResult)
+    for r in results:
+        if r.case_id not in cases or r.case_id not in truths:
+            raise ValueError(f"case_id {r.case_id} da rodada não existe no conjunto {set_dir}")
+    return cases, truths, results
+
+
+def _check_set_version(run_dir: Path, set_dir: Path) -> None:
+    try:
+        version = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))["set_version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError(f"meta.json ausente ou sem set_version em {run_dir}") from None
+    if version != set_dir.name:
+        raise ValueError(f"a rodada {run_dir} é do conjunto {version}, mas --set é {set_dir.name}")
+
+
+def _check_resume(meta_path: Path, meta: dict[str, Any]) -> None:
+    # timeout e tentativas podem mudar na retomada: só juiz e rubrica travam
+    if meta_path.exists() and any(
+        json.loads(meta_path.read_text(encoding="utf-8")).get(k) != v for k, v in meta.items()
+    ):
+        raise ValueError("retomada incompatível: juiz ou rubrica diferem da rodada existente")
+
+
+def _check_stray(verdicts: list[Verdict], results: list[RunResult]) -> None:
+    stray = sorted({v.case_id for v in verdicts} - {r.case_id for r in results})
+    if stray:
+        raise ValueError(f"verdicts.jsonl tem case_id fora de results.jsonl: {', '.join(stray)}")
+
+
 def judge_run(
     run_dir: Path,
     set_dir: Path,
@@ -117,41 +163,17 @@ def judge_run(
     max_attempts: int = 3,
 ) -> list[Verdict]:
     refuse_replay_set(run_dir)
-    results_path = run_dir / "results.jsonl"
-    if not results_path.exists():
-        raise ValueError(f"results.jsonl inexistente em {run_dir}")
-    cases = {c.case_id: c for c in read_jsonl(set_dir / "cases.jsonl", Case)}
-    truths = {t.case_id: t for t in read_jsonl(set_dir / "truth.jsonl", Truth)}
-    results = read_jsonl(results_path, RunResult)
-    for r in results:
-        if r.case_id not in cases or r.case_id not in truths:
-            raise ValueError(f"case_id {r.case_id} da rodada não existe no conjunto {set_dir}")
-    try:
-        run_set_version = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))[
-            "set_version"
-        ]
-    except (OSError, ValueError, KeyError, TypeError):
-        raise ValueError(f"meta.json ausente ou sem set_version em {run_dir}") from None
-    if run_set_version != set_dir.name:
-        raise ValueError(
-            f"a rodada {run_dir} é do conjunto {run_set_version}, mas --set é {set_dir.name}"
-        )
+    cases, truths, results = _load_inputs(run_dir, set_dir)
+    _check_set_version(run_dir, set_dir)
     meta: dict[str, Any] = {
         "judge_model": judge_model,
         "rubric_sha256": hashlib.sha256(rubric.encode()).hexdigest(),
     }
     meta_path = run_dir / "judge-meta.json"
-    # timeout e tentativas podem mudar na retomada: só juiz e rubrica travam
-    if meta_path.exists() and any(
-        json.loads(meta_path.read_text(encoding="utf-8")).get(k) != v for k, v in meta.items()
-    ):
-        raise ValueError("retomada incompatível: juiz ou rubrica diferem da rodada existente")
+    _check_resume(meta_path, meta)
     path = run_dir / "verdicts.jsonl"
     verdicts = _load_done(path, Verdict)
-    in_results = {r.case_id for r in results}
-    stray = sorted({v.case_id for v in verdicts} - in_results)
-    if stray:
-        raise ValueError(f"verdicts.jsonl tem case_id fora de results.jsonl: {', '.join(stray)}")
+    _check_stray(verdicts, results)
     if not meta_path.exists():
         meta |= {"timeout_s": timeout_s, "max_attempts": max_attempts}
         meta_path.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
