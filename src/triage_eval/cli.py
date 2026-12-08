@@ -5,9 +5,13 @@ from typing import Annotated
 
 import typer
 
+from triage_eval.context import PROMPT_VERSION, load_prompt
 from triage_eval.gen import generate
-from triage_eval.jsonl import write_jsonl
+from triage_eval.jsonl import read_jsonl, write_jsonl
+from triage_eval.llm import Client, Endpoint
+from triage_eval.models import Case
 from triage_eval.queries import QueryRegistry
+from triage_eval.run import ResponseFormat, run_set
 
 app = typer.Typer(help="Replay de avaliação da triagem (P1).", no_args_is_help=True)
 
@@ -30,3 +34,45 @@ def gen(
     write_jsonl(out / "cases.jsonl", cases)
     write_jsonl(out / "truth.jsonl", truths)
     (out / "SEED").write_text(f"{seed}\n", encoding="utf-8")
+
+
+@app.command()
+def run(
+    set_dir: Annotated[Path, typer.Option("--set", help="Diretório do conjunto de replay.")],
+    out: Annotated[Path, typer.Option(help="Diretório da rodada (runs/<run-id>).")],
+    base_url: Annotated[str, typer.Option(help="Base da API compatível com OpenAI.")],
+    model: Annotated[str, typer.Option(help="Nome lógico do modelo.")],
+    cases: Annotated[Path | None, typer.Option(help="Arquivo com um case_id por linha.")] = None,
+    no_think: Annotated[bool, typer.Option(help="Acrescenta /no_think ao pedido.")] = False,
+    response_format: Annotated[
+        ResponseFormat, typer.Option(help="Formato de resposta pedido ao modelo.")
+    ] = "json_schema",
+    queries: Annotated[Path, typer.Option(help="Registro de consultas.")] = Path("queries.yaml"),
+    prompt: Annotated[Path, typer.Option(help="Arquivo do prompt.")] = Path(
+        f"prompts/{PROMPT_VERSION}.md"
+    ),
+) -> None:
+    """Roda o modelo sobre o conjunto e grava results.jsonl, requests.jsonl e meta.json."""
+    selected = read_jsonl(set_dir / "cases.jsonl", Case)
+    if cases is not None:
+        wanted = [ln.strip() for ln in cases.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        unknown = sorted(set(wanted) - {c.case_id for c in selected})
+        if unknown:
+            raise typer.BadParameter(
+                f"case_id desconhecido: {', '.join(unknown)}", param_hint="--cases"
+            )
+        selected = [c for c in selected if c.case_id in set(wanted)]
+    out.mkdir(parents=True, exist_ok=True)
+    endpoint = Endpoint.from_env(base_url, model)
+    with Client(endpoint, request_log=out / "requests.jsonl") as client:
+        run_set(
+            selected,
+            out,
+            client,
+            QueryRegistry.load(queries),
+            load_prompt(prompt),
+            model=model,
+            no_think=no_think,
+            response_format=response_format,
+            set_version=set_dir.name,
+        )

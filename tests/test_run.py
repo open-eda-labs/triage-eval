@@ -1,0 +1,237 @@
+import json
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from triage_eval.cli import app
+from triage_eval.context import load_prompt
+from triage_eval.contract import recommendation_schema, validate_recommendation
+from triage_eval.jsonl import read_jsonl
+from triage_eval.llm import Client, Endpoint
+from triage_eval.models import Case, RunResult
+from triage_eval.queries import QueryRegistry
+from triage_eval.run import SCHEMA_VERSION, response_format_payload, run_case, run_set
+
+ROOT = Path(__file__).parent.parent
+SET = ROOT / "eval/replay-set/v1"
+CASES = read_jsonl(SET / "cases.jsonl", Case)
+REG = QueryRegistry.load(ROOT / "queries.yaml")
+PROMPT = load_prompt(ROOT / "prompts/triage.v1.md")
+CASE = CASES[0]
+EV = CASE.evidence[0]
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def hyp(evidence: list[dict[str, str]] | None = None) -> dict[str, object]:
+    ev = evidence or [{"collector": EV.collector, "query_id": EV.query_id, "value": "ok"}]
+    return {"cause": "Dependência lenta", "confidence": "medium", "evidence": ev}
+
+
+def good(**over: object) -> dict[str, object]:
+    doc: dict[str, object] = {
+        "hypotheses": [hyp()],
+        "not_enough_evidence": False,
+        "suggested_action": {"type": "investigate", "text": "Investigar a dependência"},
+    }
+    return doc | over
+
+
+def reply(text: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "choices": [{"message": {"content": text}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        },
+    )
+
+
+def ok(doc: dict[str, object]) -> Handler:
+    return lambda _: reply(json.dumps(doc))
+
+
+def client(handler: Handler, log: Path | None = None) -> Client:
+    ep = Endpoint("http://x/v1", "m")
+    return Client(ep, httpx.MockTransport(handler), log, sleep=lambda _: None)
+
+
+def run(c: Client, case: Case = CASE, **kw: object) -> RunResult:
+    return run_case(
+        case,
+        c,
+        REG,
+        PROMPT,
+        model="m",
+        no_think=False,
+        response_format="json_schema",
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+def test_schema_version_matches_contract() -> None:
+    props = recommendation_schema()["properties"]["versions"]["properties"]
+    assert re.search(props["schema"]["pattern"], SCHEMA_VERSION)
+
+
+def test_valid_output_recommended() -> None:
+    r = run(client(ok(good())))
+    rec = r.recommendation
+    assert rec["status"] == "recommended"
+    assert validate_recommendation(rec) == []
+    assert rec["trace_id"] == CASE.alert_event["traceparent"].split("-")[1]
+    assert rec["event"] == {"source": CASE.alert_event["source"], "id": CASE.alert_event["id"]}
+    assert (r.attempts, r.tokens_in, r.tokens_out) == (1, 5, 2)
+
+
+@pytest.mark.parametrize("fence", ["```json\n{}\n```", "```\n{}\n```", "\n```json\n{}```\n"])
+def test_single_fence_accepted(fence: str) -> None:
+    r = run(client(lambda _: reply(fence.replace("{}", json.dumps(good())))))
+    assert r.recommendation["status"] == "recommended"
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "Aqui está: {}",
+        "{}\nEspero ter ajudado",
+        "```json\n{}\n```\nnota",
+        "```json\n{}\n``` ```json\n{}\n```",
+    ],
+)
+def test_text_around_invalid(wrap: str) -> None:
+    r = run(client(lambda _: reply(wrap.replace("{}", json.dumps(good())))))
+    rec = r.recommendation
+    assert rec["status"] == "failed"
+    assert rec["failure_reason"] == "output_invalid"
+    assert validate_recommendation(rec) == []
+
+
+def test_evidence_outside_case_or_registry() -> None:
+    in_case = {(e.collector, e.query_id) for e in CASE.evidence}
+    other = next(q for r in REG.rules() for q in REG.queries_for(r) if q not in in_case)
+    for coll, qid in [other, ("inventado", "nada")]:
+        h = hyp([{"collector": coll, "query_id": qid, "value": "x"}])
+        r = run(client(ok(good(hypotheses=[h]))))
+        assert r.recommendation["failure_reason"] == "output_invalid"
+
+
+def test_evidence_in_case_but_not_in_registry() -> None:
+    case = CASE.model_copy(
+        update={"evidence": [EV.model_copy(update={"query_id": "fora-do-registro"})]}
+    )
+    h = hyp([{"collector": EV.collector, "query_id": "fora-do-registro", "value": "x"}])
+    r = run(client(ok(good(hypotheses=[h]))), case)
+    assert r.recommendation["failure_reason"] == "output_invalid"
+
+
+def test_contract_failure_is_output_invalid() -> None:
+    bad = good(suggested_action={"type": "investigate", "text": "veja http://x.io/a"})
+    r = run(client(ok(bad)))
+    assert r.recommendation["failure_reason"] == "output_invalid"
+    assert validate_recommendation(r.recommendation) == []
+
+
+def test_extra_keys_invalid() -> None:
+    r = run(client(ok(good() | {"status": "failed"})))
+    assert r.recommendation["failure_reason"] == "output_invalid"
+
+
+@pytest.mark.parametrize("reason", ["timeout", "model_error"])
+def test_llm_errors_fail_and_continue(reason: str, tmp_path: Path) -> None:
+    def h(_: httpx.Request) -> httpx.Response:
+        if reason == "timeout":
+            raise httpx.ReadTimeout("t")
+        return httpx.Response(500)
+
+    with client(h) as c:
+        res = run_set(
+            CASES[:2], tmp_path, c, REG, PROMPT,
+            model="m", no_think=False, response_format="none", set_version="v1",
+        )  # fmt: skip
+    assert len(res) == 2
+    for r in res:
+        rec = r.recommendation
+        assert rec["status"] == "failed"
+        assert rec["failure_reason"] == reason
+        assert rec["hypotheses"] == []
+        assert rec["suggested_action"]["type"] == "escalate"
+        assert validate_recommendation(rec) == []
+        assert r.attempts == 3
+
+
+def test_latency_adds_assembly_time() -> None:
+    ticks = iter([10.0, 10.5])
+    r = run(client(ok(good())), clock=lambda: next(ticks))
+    # latência do Client (relógio real, ~0) mais 0,5 s de montagem
+    assert 0.5 <= r.latency_s < 1.5
+
+
+def test_resume_does_not_duplicate(tmp_path: Path) -> None:
+    n = {"c": 0}
+
+    def h(_: httpx.Request) -> httpx.Response:
+        n["c"] += 1
+        return reply(json.dumps(good()))
+
+    with client(h, tmp_path / "requests.jsonl") as c:
+        for cases in (CASES[:2], CASES[:3]):
+            res = run_set(
+                cases, tmp_path, c, REG, PROMPT,
+                model="m", no_think=False, response_format="none", set_version="v1",
+            )  # fmt: skip
+            assert n["c"] == len(cases)
+    ids = [r.case_id for r in read_jsonl(tmp_path / "results.jsonl", RunResult)]
+    assert ids == [c.case_id for c in CASES[:3]]
+    assert len(res) == 3
+    meta = json.loads((tmp_path / "meta.json").read_text())
+    assert meta["model"] == "m"
+    assert meta["prompt"] == "triage.v1"
+    assert meta["set_version"] == "v1"
+    assert len((tmp_path / "requests.jsonl").read_text().splitlines()) == 3
+
+
+def test_response_format_payload() -> None:
+    assert response_format_payload("none") is None
+    assert response_format_payload("json_object") == {"type": "json_object"}
+    p = response_format_payload("json_schema")
+    assert p is not None
+    assert p["json_schema"]["name"] == "triage"
+    assert p["json_schema"]["strict"] is True
+
+
+def invoke(tmp_path: Path, ids: str) -> tuple[int, str]:
+    f = tmp_path / "ids.txt"
+    f.write_text(ids)
+    args = [
+        "run",
+        "--set",
+        str(SET),
+        "--out",
+        str(tmp_path / "r"),
+        "--base-url",
+        "http://127.0.0.1:1/v1",
+    ]
+    r = CliRunner().invoke(app, [*args, "--model", "m", "--cases", str(f)])
+    return r.exit_code, r.output
+
+
+def test_cli_cases_unknown_id_before_http(tmp_path: Path) -> None:
+    code, _ = invoke(tmp_path, f"{CASE.case_id}\nnao-existe\n")
+    assert code != 0
+    assert not (tmp_path / "r").exists()
+
+
+def test_cli_cases_restricts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import triage_eval.cli as cli
+
+    seen: list[str] = []
+    monkeypatch.setattr(
+        cli, "run_set", lambda cases, *a, **k: seen.extend(c.case_id for c in cases)
+    )
+    code, out = invoke(tmp_path, f"{CASES[3].case_id}\n\n{CASES[1].case_id}\n")
+    assert code == 0, out
+    assert seen == [CASES[1].case_id, CASES[3].case_id]
