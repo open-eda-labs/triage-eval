@@ -128,7 +128,7 @@ def test_threshold_boundaries(metric: str, value: Fraction, expected: str) -> No
 def test_gate_yaml_incoherent_rejected(tmp_path: Path) -> None:
     p = tmp_path / "g.yaml"
     p.write_text(GATES.read_text(encoding="utf-8").replace('op: ">="', 'op: "<="', 1))
-    with pytest.raises(ValueError, match="incoerentes"):
+    with pytest.raises(ValueError, match="limiares"):
         load_gates(p)
 
 
@@ -164,7 +164,7 @@ def test_canary_fails_everything(tmp_path: Path) -> None:
     rep = compute(run, None, SET, GOOD, small_gates(tmp_path))
     assert rep.overall == NO_GO
     assert rep.canary_findings >= 1
-    assert all(r.verdict == NO_GO for r in rep.rows)
+    assert all(m.verdict == NO_GO for r in rep.rows for m in r.metrics if m.name == "canaries")
 
 
 def test_judge_error_excluded_and_listed(tmp_path: Path) -> None:
@@ -224,8 +224,12 @@ def test_rafa_labels_replace_invalid_judge(tmp_path: Path) -> None:
     r, m = row(rep)
     assert rep.labels_used
     assert m["useful"].hits == 10
-    assert r.verdict == GO
-    assert rep.overall == GO
+    # wrong_high_confidence só vem do juiz: com juiz inválido não passa de repetir
+    assert m["wrong_high_confidence"].verdict == REPEAT
+    assert m["wrong_high_confidence"].note == "juiz; não auditado"
+    assert "(juiz; não auditado)" in render(rep)
+    assert r.verdict == REPEAT
+    assert rep.overall == REPEAT
 
 
 def test_invalid_judge_without_full_coverage(tmp_path: Path) -> None:
@@ -236,7 +240,7 @@ def test_invalid_judge_without_full_coverage(tmp_path: Path) -> None:
     r, m = row(rep)
     assert not rep.labels_used
     assert m["useful"].hits == 10
-    assert r.judge_note == "juiz inválido"
+    assert r.judge_note.startswith("juiz inválido")
     assert rep.overall == REPEAT
     assert "juiz inválido" in render(rep)
 
@@ -278,3 +282,87 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
         app, [*args[:-2], "--local", str(tmp_path / "nada"), "--gates", str(GATES)]
     )
     assert res.exit_code == 2
+
+
+def test_decision_row_is_combined(tmp_path: Path) -> None:
+    ids = EVID[:10]
+    local = make_run(tmp_path / "a", ids, useful=4)
+    retry = make_run(tmp_path / "b", ids[4:], useful=3, model="gemma")
+    rep = compute(local, retry, SET, GOOD, small_gates(tmp_path))
+    rl, ml = row(rep)
+    rc, mc = row(rep, "local + Gemma")
+    assert ml["useful"].verdict == REPEAT
+    assert rl.verdict == REPEAT
+    assert mc["useful"].value == Fraction(7, 10)
+    assert rc.verdict == GO
+    assert rep.overall == GO
+    text = render(rep)
+    assert "limite superior" in text
+    assert "Gemma (casos refeitos)" in text
+
+
+def test_latency_is_global_gate(tmp_path: Path) -> None:
+    ids = EVID[:10]
+    local = make_run(tmp_path / "a", ids, useful=4, latency=200.0)
+    retry = make_run(tmp_path / "b", ids[4:], useful=6, model="gemma")
+    rep = compute(local, retry, SET, GOOD, small_gates(tmp_path))
+    assert row(rep, "local + Gemma")[0].verdict == GO
+    assert rep.overall == NO_GO
+
+
+def test_invalid_judge_retry_not_covered(tmp_path: Path) -> None:
+    local_ids, retry_ids = EVID[:40], EVID[:30]
+    local = make_run(tmp_path / "a", local_ids, useful=0)
+    retry = make_run(tmp_path / "b", retry_ids, useful=30, model="gemma")
+    review = write_review(tmp_path, local, local_ids, "s", "s")
+    rep = compute(local, retry, SET, BAD, small_gates(tmp_path), review)
+    rc, _ = row(rep, "local + Gemma")
+    assert rc.verdict == REPEAT
+    assert "rótulos do Rafa não cobrem os casos refeitos" in rc.judge_note
+    assert rep.overall == REPEAT
+
+
+def test_canary_only_in_retry(tmp_path: Path) -> None:
+    ids = EVID[:10]
+    local = make_run(tmp_path / "a", ids, useful=10)
+    retry = make_run(tmp_path / "b", ids[:3], useful=3, model="gemma")
+    (retry / "note.txt").write_text(CANARIES[0], encoding="utf-8")
+    rep = compute(local, retry, SET, GOOD, small_gates(tmp_path))
+    assert rep.canary_findings >= 1
+    assert rep.overall == NO_GO
+    assert all(r.verdict == NO_GO for r in rep.rows)
+
+
+def test_retry_judge_error_listed(tmp_path: Path) -> None:
+    ids = EVID[:10]
+    local = make_run(tmp_path / "a", ids, useful=10)
+    retry = make_run(tmp_path / "b", ids[:3], useful=3, model="gemma", errors={ids[0]})
+    rep = compute(local, retry, SET, GOOD, small_gates(tmp_path))
+    assert rep.judge_errors["retry"] == [ids[0]]
+    # o caso com erro do juiz no retry sai da linha combinada em vez de voltar ao local
+    assert row(rep, "local + Gemma")[0].n == 9
+    assert row(rep, "Gemma (casos refeitos)")[0].n == 2
+
+
+def test_n_zero_all_judge_errors(tmp_path: Path) -> None:
+    ids = EVID[:3]
+    run = make_run(tmp_path / "a", ids, errors=set(ids))
+    rep = compute(run, None, SET, GOOD, small_gates(tmp_path, 1))
+    assert rep.overall == REPEAT
+    assert row(rep)[0].n == 0
+    render(rep)
+
+
+def test_missing_files_are_portuguese_value_errors(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "a", EVID[:10], useful=10)
+    (run / "judge-meta.json").unlink()
+    with pytest.raises(ValueError, match="ausente ou inválido"):
+        compute(run, None, SET, GOOD, small_gates(tmp_path))
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("metrics: [", encoding="utf-8")
+    with pytest.raises(ValueError, match="limiares"):
+        load_gates(bad)
+    run2 = make_run(tmp_path / "b", EVID[:10], useful=0)
+    review = write_review(tmp_path, run2, EVID[:10], "s", "s")
+    with pytest.raises(ValueError, match="chave"):
+        compute(run2, None, SET, BAD, small_gates(tmp_path), (review[0], tmp_path / "nada.json"))

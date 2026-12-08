@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from triage_eval.audit import NO_VALUE, Agreement, _parse, _records
 from triage_eval.canary import scan_run
@@ -82,7 +82,12 @@ class Gates(_G):
 
 
 def load_gates(path: Path) -> Gates:
-    return Gates.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    try:
+        return Gates.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    except (OSError, yaml.YAMLError, ValidationError) as e:
+        raise ValueError(
+            f"arquivo de limiares ausente ou inválido: {path} ({type(e).__name__})"
+        ) from None
 
 
 def verdict(gate: MetricGate, value: Fraction) -> str:
@@ -98,6 +103,7 @@ class Metric:
     den: int | None
     value: Fraction | None
     verdict: str | None  # None: não se aplica à linha
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -108,6 +114,7 @@ class Row:
     n_insufficient: bool
     verdict: str
     judge_note: str  # "", "juiz inválido" ou "rótulos do Rafa"
+    decision: bool = False
 
 
 @dataclass(frozen=True)
@@ -134,12 +141,22 @@ class _Entry:
 
 
 def _meta(run: Path, name: str) -> dict[str, str]:
-    return json.loads((run / name).read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    try:
+        return json.loads((run / name).read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    except (OSError, json.JSONDecodeError):
+        raise ValueError(f"arquivo ausente ou inválido: {run / name}") from None
+
+
+def _read[T: BaseModel](path: Path, model: type[T]) -> list[T]:
+    try:
+        return read_jsonl(path, model)
+    except OSError:
+        raise ValueError(f"arquivo ausente: {path}") from None
 
 
 def _load(run: Path, truths: dict[str, Truth]) -> tuple[dict[str, RunResult], dict[str, Verdict]]:
-    results = {r.case_id: r for r in read_jsonl(run / "results.jsonl", RunResult)}
-    verdicts = {v.case_id: v for v in read_jsonl(run / "verdicts.jsonl", Verdict)}
+    results = {r.case_id: r for r in _read(run / "results.jsonl", RunResult)}
+    verdicts = {v.case_id: v for v in _read(run / "verdicts.jsonl", Verdict)}
     for cid in results.keys() | verdicts.keys():
         if cid not in truths:
             raise ValueError(f"case_id {cid} de {run} não existe no conjunto")
@@ -153,7 +170,10 @@ def _labels(
     review: tuple[Path, Path], run: Path, judged: set[str], truths: dict[str, Truth]
 ) -> dict[str, tuple[bool, bool | None]] | None:
     csv_path, key_path = review
-    key: dict[str, dict[str, str]] = json.loads(key_path.read_text(encoding="utf-8"))
+    try:
+        key: dict[str, dict[str, str]] = json.loads(key_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise ValueError(f"chave da auditoria ausente ou inválida: {key_path}") from None
     out: dict[str, tuple[bool, bool | None]] = {}
     header = False
     for line, row in _records(csv_path):
@@ -161,10 +181,15 @@ def _labels(
             header = True
             continue
         k = key.get(row[0])
-        if k is None or Path(k["run"]).resolve() != run.resolve() or k["case_id"] not in judged:
+        if k is None:
+            continue
+        try:
+            k_run, cid = k["run"], k["case_id"]
+        except (KeyError, TypeError):
+            raise ValueError(f"chave da auditoria malformada: {row[0]}") from None
+        if Path(k_run).resolve() != run.resolve() or cid not in judged:
             continue
         cause_cell = row[7]
-        cid = k["case_id"]
         cause = (
             None if cause_cell.strip() == NO_VALUE else _parse(cause_cell, line, "cause_in_top3")
         )
@@ -182,6 +207,8 @@ def _row(
     gates: Gates,
     note: str,
     judge_ok: bool,
+    cap_wrong: bool,
+    decision: bool = False,
 ) -> Row:
     n = len(entries)
     causes = [e.cause for e in entries if e.cause is not None]
@@ -197,9 +224,13 @@ def _row(
         if m in counts:
             hits, den = counts[m]
             val = Fraction(hits, den) if den else None
-            metrics.append(
-                Metric(m, hits, den, val, verdict(g, val) if val is not None else REPEAT)
-            )
+            v = verdict(g, val) if val is not None else REPEAT
+            mnote = ""
+            if m == "wrong_high_confidence" and cap_wrong:
+                # só o juiz mede essa métrica; com juiz inválido ela não pode dar Go
+                mnote = "juiz; não auditado"
+                v = REPEAT if v == GO else v
+            metrics.append(Metric(m, hits, den, val, v, mnote))
         elif m == "canaries":
             metrics.append(
                 Metric(m, None, None, Fraction(canaries), verdict(g, Fraction(canaries)))
@@ -215,7 +246,7 @@ def _row(
         final = REPEAT
     else:
         final = GO
-    return Row(name, n, tuple(metrics), n_insufficient, final, note)
+    return Row(name, n, tuple(metrics), n_insufficient, final, note, decision)
 
 
 def compute(
@@ -229,23 +260,30 @@ def compute(
     """Calcula o relatório do G-P1.
 
     `review` é o par (CSV preenchido, chave) da auditoria cega. Com `agreement` inválido e o CSV
-    cobrindo todos os casos julgados da rodada local, os rótulos do Rafa (útil e causa no top 3)
-    substituem os do juiz na linha local e nos casos locais da linha combinada.
+    cobrindo todos os casos julgados de uma rodada (local ou refeita), os rótulos do Rafa (útil e
+    causa no top 3) substituem os do juiz nessa rodada. Sem cobertura de uma rodada, a linha que a
+    usa não pode dar Go. A linha de decisão é "local + Gemma" (ou "local" sem retry); latência
+    local e canários são portões globais.
     """
     g = load_gates(gates)
-    truths = {t.case_id: t for t in read_jsonl(set_dir / "truth.jsonl", Truth)}
-    cases = {c.case_id for c in read_jsonl(set_dir / "cases.jsonl", Case)}
+    truths = {t.case_id: t for t in _read(set_dir / "truth.jsonl", Truth)}
+    cases = {c.case_id for c in _read(set_dir / "cases.jsonl", Case)}
     if cases != truths.keys():
         raise ValueError("cases.jsonl e truth.jsonl do conjunto não coincidem")
     lres, lver = _load(local_run, truths)
     rres, rver = _load(retry_run, truths) if retry_run else ({}, {})
     canaries = len(scan_run(local_run)) + (len(scan_run(retry_run)) if retry_run else 0)
     judged = {c for c, v in lver.items() if not v.judge_error}
+    rjudged = {c for c, v in rver.items() if not v.judge_error}
 
-    labels = None
+    invalid = agreement is None or not agreement.valid
+    llab = rlab = None
     if review and agreement is not None and not agreement.valid:
-        labels = _labels(review, local_run, judged, truths)
-    judge_ok = agreement is not None and (agreement.valid or labels is not None)
+        llab = _labels(review, local_run, judged, truths)
+        if retry_run:
+            rlab = _labels(review, retry_run, rjudged, truths)
+    local_ok = agreement is not None and (agreement.valid or llab is not None)
+    retry_ok = agreement is not None and (agreement.valid or rlab is not None)
 
     def entry(res: RunResult, ver: Verdict, lab: tuple[bool, bool | None] | None) -> _Entry:
         t = truths[res.case_id]
@@ -260,22 +298,64 @@ def compute(
             res.recommendation.get("not_enough_evidence") is True,
         )
 
-    local = [entry(lres[c], lver[c], (labels.get(c) if labels else None)) for c in sorted(judged)]
-    comb_ids = sorted(
-        {c for c in judged if c not in rres} | {c for c, v in rver.items() if not v.judge_error}
-    )
-    combined = [
-        entry(rres[c], rver[c], None)
-        if c in rres
-        else entry(lres[c], lver[c], (labels.get(c) if labels else None))
-        for c in comb_ids
-    ]
+    def lentry(c: str) -> _Entry:
+        return entry(lres[c], lver[c], llab.get(c) if llab else None)
+
+    def rentry(c: str) -> _Entry:
+        return entry(rres[c], rver[c], rlab.get(c) if rlab else None)
+
+    def note(ok: bool, labels: bool, what: str) -> str:
+        if labels:
+            return "rótulos do Rafa"
+        if invalid and not ok:
+            return (
+                f"juiz inválido; rótulos do Rafa não cobrem {what}" if review else "juiz inválido"
+            )
+        return ""
+
     latency = statistics.median(r.latency_s for r in lres.values()) if lres else None
-    inv = "" if agreement is None or agreement.valid else "juiz inválido"
-    note = "rótulos do Rafa" if labels is not None else inv
-    rows = [_row("local", local, latency, canaries, g, note, judge_ok)]
+    local_row = _row(
+        "local",
+        [lentry(c) for c in sorted(judged)],
+        latency,
+        canaries,
+        g,
+        note(local_ok, llab is not None, "a rodada local"),
+        local_ok,
+        invalid,
+        decision=retry_run is None,
+    )
+    rows = [local_row]
     if retry_run:
-        rows.append(_row("local + Gemma", combined, None, canaries, g, note, judge_ok))
+        comb_ids = sorted({c for c in judged if c not in rres} | rjudged)
+        both = local_ok and retry_ok
+        rows.append(
+            _row(
+                "local + Gemma",
+                [rentry(c) if c in rres else lentry(c) for c in comb_ids],
+                None,
+                canaries,
+                g,
+                note(both, llab is not None and rlab is not None, "os casos refeitos")
+                if invalid
+                else "",
+                both,
+                invalid,
+                decision=True,
+            )
+        )
+        rows.append(
+            _row(
+                "Gemma (casos refeitos)",
+                [rentry(c) for c in sorted(rjudged)],
+                None,
+                canaries,
+                g,
+                note(retry_ok, rlab is not None, "os casos refeitos"),
+                retry_ok,
+                invalid,
+            )
+        )
     nee_false = [t for t in truths.values() if not t.expected_not_enough_evidence]
     models = {"local": _meta(local_run, "meta.json")["model"]}
     judge_models = {_meta(local_run, "judge-meta.json")["judge_model"]}
@@ -288,19 +368,20 @@ def compute(
     unmeasured = ["Baseline de MTTI (sem medição de tempo humano).", "Injeção real (D-35)."]
     if not models["local"].startswith("qwen3"):
         unmeasured.append("`qwen3:4b` local (a rodada local não usou qwen3).")
-    overall = (
-        NO_GO
-        if canaries or any(r.verdict == NO_GO for r in rows)
-        else GO
-        if all(r.verdict == GO for r in rows)
-        else REPEAT
-    )
+    decision = next(r for r in rows if r.decision)
+    lat_verdict = next(m.verdict for m in local_row.metrics if m.name == "latency_median_s")
+    if canaries or NO_GO in (decision.verdict, lat_verdict):
+        overall = NO_GO
+    elif decision.verdict == GO and lat_verdict == GO:
+        overall = GO
+    else:
+        overall = REPEAT
     return Report(
         tuple(rows),
         overall,
         canaries,
         agreement,
-        labels is not None,
+        llab is not None,
         (sum(t.code_fix for t in nee_false), len(nee_false)),
         errors,
         models,
@@ -319,7 +400,8 @@ def _fmt(m: Metric) -> str:
         text = f"{float(m.value):.1f}"
     else:
         text = f"{float(m.value):.3f} ({m.hits}/{m.den})"
-    return f"{text} {m.verdict}" if m.verdict else text
+    text = f"{text} {m.verdict}" if m.verdict else text
+    return f"{text} ({m.note})" if m.note else text
 
 
 def render(report: Report) -> str:
@@ -334,11 +416,25 @@ def render(report: Report) -> str:
     for r in report.rows:
         flags = [f for f in (r.judge_note, "n insuficiente" if r.n_insufficient else "") if f]
         extra = f" ({'; '.join(flags)})" if flags else ""
-        out += [f"### {r.name}: {r.verdict}{extra}", "", f"n = {r.n} (mínimo {report.n_min})", ""]
+        role = "linha de decisão" if r.decision else "informativa"
+        out += [
+            f"### {r.name}: {r.verdict} [{role}]{extra}",
+            "",
+            f"n = {r.n} (mínimo {report.n_min})",
+            "",
+        ]
         out += ["| Métrica | Valor e veredicto |", "|---|---|"]
         out += [f"| {LABELS[m.name]} | {_fmt(m)} |" for m in r.metrics]
         out.append("")
     out += [f"Achados de canário (soma dos runs): {report.canary_findings}", ""]
+    if len(report.rows) > 1:
+        out += [
+            "Atenção: o conjunto refeito é escolhido pelo juiz (saída `failed` ou julgada não "
+            "útil), o que a produção não pode fazer. A linha combinada é, portanto, um limite "
+            "superior; a linha `local` é o que roda sem o juiz. Latência local e canários valem "
+            "como portões globais sobre a linha de decisão.",
+            "",
+        ]
     out += ["## Juiz", "", f"Modelos: {', '.join(report.judge_models)}"]
     a = report.agreement
     if a is None:
@@ -349,7 +445,7 @@ def render(report: Report) -> str:
             f" {'válido' if a.valid else 'inválido'}."
         )
     if report.labels_used:
-        out.append("Rótulos do Rafa substituem os do juiz na rodada local.")
+        out.append("Rótulos do Rafa substituem os do juiz nas rodadas que o CSV cobre por inteiro.")
     out += ["", "## Modelos testados", ""]
     out += [f"- {k}: {v}" for k, v in report.models.items()]
     hits, den = report.code_fix
