@@ -21,7 +21,9 @@ class Endpoint:
 
     @classmethod
     def from_env(cls, base_url: str, model: str) -> "Endpoint":
-        return cls(base_url=base_url, model=model, api_key=os.environ.get("TRIAGE_EVAL_API_KEY"))
+        return cls(
+            base_url=base_url, model=model, api_key=os.environ.get("TRIAGE_EVAL_API_KEY") or None
+        )
 
 
 @dataclass(frozen=True)
@@ -34,10 +36,17 @@ class ChatResult:
 
 
 class LLMError(Exception):
-    def __init__(self, message: str, kind: Literal["model_error", "timeout"], attempts: int):
+    def __init__(
+        self,
+        message: str,
+        kind: Literal["model_error", "timeout"],
+        attempts: int,
+        latency_s: float,
+    ):
         super().__init__(message)
         self.kind = kind
         self.attempts = attempts
+        self.latency_s = latency_s
 
 
 def _int_or_none(v: Any) -> int | None:
@@ -59,6 +68,22 @@ class Client:
         self._log = request_log
         self._clock = clock
         self._sleep = sleep
+
+    def __enter__(self) -> "Client":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._http.close()
+
+    def _snippet(self, resp: httpx.Response) -> str:
+        text = resp.text
+        key = self._ep.api_key
+        if key:
+            text = text.replace(key, "***")
+        return text[:200]
 
     def _log_request(self, body: dict[str, Any]) -> None:
         if self._log is None:
@@ -100,16 +125,19 @@ class Client:
             except httpx.TransportError as e:
                 kind, last = "model_error", f"falha de transporte: {type(e).__name__}"
                 continue
+            except (httpx.HTTPError, httpx.InvalidURL) as e:
+                msg = f"erro de HTTP não repetível: {type(e).__name__}"
+                raise LLMError(msg, "model_error", attempts, self._clock() - start) from None
             kind = "model_error"
             if resp.status_code == 429 or resp.status_code >= 500:
-                last = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                last = f"HTTP {resp.status_code}: {self._snippet(resp)}"
                 continue
             if resp.status_code >= 400:
-                raise LLMError(
-                    f"HTTP {resp.status_code}: {resp.text[:200]}", "model_error", attempts
-                )
+                msg = f"HTTP {resp.status_code}: {self._snippet(resp)}"
+                raise LLMError(msg, "model_error", attempts, self._clock() - start)
             return self._parse(resp, attempts, self._clock() - start)
-        raise LLMError(f"falhou após {attempts} tentativas: {last}", kind, attempts)
+        msg = f"falhou após {attempts} tentativas: {last}"
+        raise LLMError(msg, kind, attempts, self._clock() - start)
 
     @staticmethod
     def _parse(resp: httpx.Response, attempts: int, latency_s: float) -> ChatResult:
@@ -118,10 +146,10 @@ class Client:
             text = data["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as e:
             raise LLMError(
-                "resposta do modelo com formato inválido", "model_error", attempts
+                "resposta do modelo com formato inválido", "model_error", attempts, latency_s
             ) from e
         if not isinstance(text, str):
-            raise LLMError("resposta do modelo sem texto", "model_error", attempts)
+            raise LLMError("resposta do modelo sem texto", "model_error", attempts, latency_s)
         usage = data.get("usage")
         usage = usage if isinstance(usage, dict) else {}
         return ChatResult(

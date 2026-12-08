@@ -77,6 +77,8 @@ def test_500_esgota(tmp_path: Path) -> None:
     assert ei.value.kind == "model_error"
     assert ei.value.attempts == 3
     assert KEY not in str(ei.value)
+    assert ei.value.attempts == 3
+    assert ei.value.latency_s >= 0
 
 
 def test_timeout_repetido(tmp_path: Path) -> None:
@@ -87,6 +89,8 @@ def test_timeout_repetido(tmp_path: Path) -> None:
     with pytest.raises(LLMError) as ei:
         c.chat(MSGS, None)
     assert ei.value.kind == "timeout"
+    assert ei.value.attempts == 3
+    assert ei.value.latency_s >= 0
 
 
 def test_transporte_vira_model_error(tmp_path: Path) -> None:
@@ -138,3 +142,74 @@ def test_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert Endpoint.from_env("http://x", "m").api_key == "k"
     monkeypatch.delenv("TRIAGE_EVAL_API_KEY")
     assert Endpoint.from_env("http://x", "m").api_key is None
+
+
+def test_chave_no_corpo_401_e_redigida(tmp_path: Path) -> None:
+    c, _, log = make(lambda r: httpx.Response(401, text=f"Incorrect API key: {KEY}"), tmp_path)
+    with pytest.raises(LLMError) as ei:
+        c.chat(MSGS, None)
+    assert KEY not in str(ei.value)
+    assert all(KEY not in str(a) for a in ei.value.args)
+    assert KEY not in log.read_text()
+    assert "***" in str(ei.value)
+
+
+def test_chave_no_corpo_5xx_e_redigida(tmp_path: Path) -> None:
+    c, _, _ = make(lambda r: httpx.Response(500, text=f"erro {KEY}"), tmp_path)
+    with pytest.raises(LLMError) as ei:
+        c.chat(MSGS, None)
+    assert KEY not in str(ei.value)
+
+
+@pytest.mark.parametrize(
+    "exc", [httpx.DecodingError("x"), httpx.TooManyRedirects("x"), httpx.InvalidURL("x")]
+)
+def test_erro_httpx_nao_repetivel(tmp_path: Path, exc: Exception) -> None:
+    def h(r: httpx.Request) -> httpx.Response:
+        raise exc
+
+    c, sleeps, _ = make(h, tmp_path)
+    with pytest.raises(LLMError) as ei:
+        c.chat(MSGS, None)
+    assert (ei.value.kind, ei.value.attempts) == ("model_error", 1)
+    assert type(exc).__name__ in str(ei.value)
+    assert sleeps == []
+
+
+def _seq(tmp_path: Path, steps: list[str]) -> LLMError:
+    it = iter(steps)
+
+    def h(r: httpx.Request) -> httpx.Response:
+        s = next(it)
+        if s == "timeout":
+            raise httpx.ReadTimeout("t", request=r)
+        return httpx.Response(int(s), json={})
+
+    c, _, _ = make(h, tmp_path)
+    with pytest.raises(LLMError) as ei:
+        c.chat(MSGS, None)
+    return ei.value
+
+
+def test_sequencias_mistas(tmp_path: Path) -> None:
+    assert _seq(tmp_path, ["503", "503", "timeout"]).kind == "timeout"
+    assert _seq(tmp_path, ["timeout", "timeout", "503"]).kind == "model_error"
+
+
+def test_200_nao_json(tmp_path: Path) -> None:
+    c, _, _ = make(lambda r: httpx.Response(200, text="<html>"), tmp_path)
+    with pytest.raises(LLMError) as ei:
+        c.chat(MSGS, None)
+    assert ei.value.kind == "model_error"
+
+
+def test_from_env_vazio(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRIAGE_EVAL_API_KEY", "")
+    assert Endpoint.from_env("http://x", "m").api_key is None
+
+
+def test_context_manager_fecha(tmp_path: Path) -> None:
+    c, _, _ = make(lambda r: httpx.Response(200, json=OK), tmp_path)
+    with c as cl:
+        cl.chat(MSGS, None)
+    assert c._http.is_closed
