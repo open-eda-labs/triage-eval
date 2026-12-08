@@ -121,7 +121,7 @@ def test_all_toma_todos(tmp_path: Path) -> None:
 
 def test_sem_evidencia_prefill_hifen(tmp_path: Path) -> None:
     run = make_run(tmp_path / "run", n_per_type=1, no_evidence_none=True)
-    rows = read_rows(sample([run], SET, 1, out_dir=tmp_path / "o"))[1:]
+    rows = read_rows(sample([run], SET, 1, per_type=1, out_dir=tmp_path / "o"))[1:]
     assert all(r[7] == "-" for r in rows)
 
 
@@ -182,3 +182,49 @@ def test_cli(tmp_path: Path) -> None:
     assert CliRunner().invoke(app, args).exit_code == 0
     fill(p, ["n"] * 15, ["n"] * 15)
     assert CliRunner().invoke(app, args).exit_code == 4
+
+
+def resave(p: Path, delim: str, bom: bool, quote_comments: bool) -> None:
+    out: list[str] = []
+    for ln in p.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("#"):
+            cells = [ln, *[""] * (len(COLUMNS) - 1)] if quote_comments else None
+            out.append(
+                delim.join(['"' + ln.replace('"', '""') + '"', *[""] * (len(COLUMNS) - 1)])
+                if cells
+                else ln.replace(",", ";")
+            )
+        else:
+            row = next(csv.reader([ln]))
+            out.append(delim.join('"' + c.replace('"', '""') + '"' for c in row))
+    p.write_text(("﻿" if bom else "") + "\n".join(out) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("delim", "bom", "quoted"), [(";", False, True), (",", True, False), (",", False, True)]
+)
+def test_reexportado_por_planilha(tmp_path: Path, delim: str, bom: bool, quoted: bool) -> None:
+    run = make_run(tmp_path / "run")
+    p = sample([run], SET, 1, out_dir=tmp_path)
+    fill(p, ["n", "s", "não"] + ["s"] * 12, ["n", "nao", "s"] + ["s"] * 12)
+    key = tmp_path / "blind-review.key.json"
+    want = score(p, key)
+    resave(p, delim, bom, quoted)
+    assert score(p, key) == want
+
+
+def test_tipo_com_poucos_casos(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run", n_per_type=2)
+    with pytest.raises(ValueError, match=r"só 2 casos elegíveis, pedidos 3"):
+        sample([run], SET, 1, out_dir=tmp_path / "o")
+
+
+def test_case_id_fora_do_conjunto(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    for name in ("results", "verdicts"):
+        f = run / f"{name}.jsonl"
+        lines = f.read_text(encoding="utf-8").splitlines()
+        cid = json.loads(lines[0])["case_id"]
+        f.write_text("\n".join([lines[0].replace(cid, "zzz"), *lines]) + "\n")
+    with pytest.raises(ValueError, match="zzz"):
+        sample([run], SET, 1, out_dir=tmp_path / "o")

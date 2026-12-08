@@ -1,6 +1,7 @@
 """Auditoria cega: amostra casos sem identificar a configuração e mede a concordância com o juiz."""
 
 import csv
+import io
 import json
 import random
 from collections import defaultdict
@@ -42,6 +43,9 @@ class Agreement:
     useful: float
     cause_in_top3: float
     valid: bool
+    useful_hits: int = 0
+    cause_hits: int = 0
+    cause_n: int = 0
 
 
 def _cell(value: object) -> str:
@@ -62,6 +66,8 @@ def sample(
     for run in verdict_runs:
         results = {r.case_id: r for r in read_jsonl(run / "results.jsonl", RunResult)}
         for v in read_jsonl(run / "verdicts.jsonl", Verdict):
+            if v.case_id not in cases or v.case_id not in truths:
+                raise ValueError(f"case_id {v.case_id} de {run} não existe no conjunto {set_dir}")
             if not v.judge_error and v.case_id in results:
                 pool.append((run, results[v.case_id], v))
     pool.sort(key=lambda p: (str(p[0]), p[1].case_id))
@@ -72,11 +78,10 @@ def sample(
         by_type: dict[str, list[tuple[Path, RunResult, Verdict]]] = defaultdict(list)
         for p in pool:
             by_type[cases[p[1].case_id].alert_type].append(p)
-        chosen = [
-            p
-            for t in sorted(by_type)
-            for p in rng.sample(by_type[t], min(per_type, len(by_type[t])))
-        ]
+        for t, items in by_type.items():
+            if len(items) < per_type:
+                raise ValueError(f"tipo {t}: só {len(items)} casos elegíveis, pedidos {per_type}")
+        chosen = [p for t in sorted(by_type) for p in rng.sample(by_type[t], per_type)]
     rng.shuffle(chosen)
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / "blind-review.csv"
@@ -126,18 +131,19 @@ def _parse(cell: str, line: int, column: str) -> bool:
 
 
 def _records(path: Path) -> Iterator[tuple[int, list[str]]]:
-    # Números de linha do arquivo, contando os comentários.
-    lines = path.read_text(encoding="utf-8-sig").splitlines(keepends=True)
-    last = [0]
-
-    def feed() -> Iterator[str]:
-        for i, ln in enumerate(lines, 1):
-            if not ln.startswith("#"):
-                last[0] = i
-                yield ln
-
-    for row in csv.reader(feed()):
-        yield last[0], row
+    # Aceita BOM, `,` ou `;` e comentários citados/preenchidos pelo Excel; linhas contam o arquivo.
+    text = path.read_text(encoding="utf-8-sig")
+    for delim in (",", ";"):
+        for row in csv.reader(io.StringIO(text, newline=""), delimiter=delim):
+            if row and row[0].strip() == COLUMNS[0]:
+                if tuple(c.strip() for c in row) == COLUMNS:
+                    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delim)
+                    for rec in reader:
+                        if rec and not rec[0].strip().startswith("#"):
+                            yield reader.line_num, rec
+                    return
+                break
+    raise ValueError(f"cabeçalho não encontrado em {path} (esperado: {','.join(COLUMNS)})")
 
 
 def score(csv_path: Path, key_path: Path) -> Agreement:
@@ -170,4 +176,4 @@ def score(csv_path: Path, key_path: Path) -> Agreement:
         raise ValueError("CSV sem cabeçalho")
     useful = u_ok / n if n else 0.0
     cause = c_ok / c_n if c_n else 1.0
-    return Agreement(n, useful, cause, useful >= THRESHOLD and cause >= THRESHOLD)
+    return Agreement(n, useful, cause, useful >= THRESHOLD and cause >= THRESHOLD, u_ok, c_ok, c_n)

@@ -155,5 +155,8 @@ def audit_score(
     except (ValueError, OSError) as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(2) from None
-    typer.echo(f"n={a.n} useful={a.useful:.2f} cause_in_top3={a.cause_in_top3:.2f} valid={a.valid}")
+    typer.echo(
+        f"n={a.n} useful: {a.useful_hits}/{a.n} ({a.useful:.2f}) "
+        f"cause_in_top3: {a.cause_hits}/{a.cause_n} ({a.cause_in_top3:.2f}) valid={a.valid}"
+    )
     raise typer.Exit(0 if a.valid else 4)
