@@ -10,17 +10,18 @@ from typing import Any, Literal
 
 from triage_eval.context import PROMPT_VERSION, build_messages, model_output_schema
 from triage_eval.contract import validate_recommendation
-from triage_eval.jsonl import append_jsonl, read_jsonl
+from triage_eval.jsonl import append_jsonl
 from triage_eval.llm import Client, LLMError
 from triage_eval.models import Case, RunResult
 from triage_eval.queries import QueryRegistry
 
 ResponseFormat = Literal["json_schema", "json_object", "none"]
 
-# Versão do contrato pinado (contract/PIN); o schema só fixa o padrão, não uma constante.
+# O contrato pinado não guarda esta versão: o schema só fixa o padrão e o teste confere contra ele.
 SCHEMA_VERSION = "0.1.0"
 MODEL_KEYS = frozenset({"hypotheses", "not_enough_evidence", "suggested_action"})
 FAILED_TEXT = "Saída do modelo indisponível ou fora do schema; seguir o runbook manual"
+# Estrito de propósito: só LF e "json" em minúsculas; qualquer outra variação vira output_invalid.
 _FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*?)\n?```", re.DOTALL)
 
 
@@ -69,7 +70,7 @@ def _failed(case: Case, model: str, reason: str) -> dict[str, Any]:
 def _assemble(case: Case, registry: QueryRegistry, model: str, text: str) -> dict[str, Any]:
     try:
         part = _parse_model_json(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # saída do modelo não é confiável
         return _failed(case, model, "output_invalid")
     if not isinstance(part, dict) or set(part) != MODEL_KEYS:
         return _failed(case, model, "output_invalid")
@@ -138,6 +139,37 @@ def run_case(
     )
 
 
+def _load_done(path: Path) -> list[RunResult]:
+    """Lê results.jsonl para retomar; descarta só a última linha se foi truncada."""
+    if not path.exists():
+        return []
+    data = path.read_bytes()
+    done: list[RunResult] = []
+    good_end = 0
+    pos = 0
+    lines = data.splitlines(keepends=True)
+    for i, raw in enumerate(lines):
+        pos += len(raw)
+        if not raw.strip():
+            good_end = pos
+            continue
+        try:
+            done.append(RunResult.model_validate_json(raw))
+        except ValueError:
+            if i != len(lines) - 1:
+                raise ValueError(f"results.jsonl corrompido na linha {i + 1}") from None
+            break
+        good_end = pos
+        if not raw.endswith(b"\n"):  # última linha válida sem quebra: completa antes de anexar
+            with path.open("ab") as f:
+                f.write(b"\n")
+            good_end = pos + 1
+    if (good_end < len(data) and not done) or (good_end < len(data) and data[good_end:] != b""):
+        with path.open("r+b") as f:
+            f.truncate(good_end)
+    return done
+
+
 def run_set(
     cases: list[Case],
     out_dir: Path,
@@ -152,15 +184,24 @@ def run_set(
 ) -> list[RunResult]:
     out_dir.mkdir(parents=True, exist_ok=True)
     results_path = out_dir / "results.jsonl"
-    done = read_jsonl(results_path, RunResult) if results_path.exists() else []
-    seen = {r.case_id for r in done}
     meta = {
         "model": model,
         "prompt": PROMPT_VERSION,
         "set_version": set_version,
+        "no_think": no_think,
+        "response_format": response_format,
         "date": date.today().isoformat(),
     }
-    (out_dir / "meta.json").write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
+    meta_path = out_dir / "meta.json"
+    if meta_path.exists():
+        old = json.loads(meta_path.read_text(encoding="utf-8"))
+        for k in ("model", "prompt", "no_think", "response_format"):
+            if old.get(k) != meta[k]:
+                raise ValueError(f"retomada incompatível com a rodada existente: {k} difere")
+    else:
+        meta_path.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
+    done = _load_done(results_path)
+    seen = {r.case_id for r in done}
     for case in cases:
         if case.case_id in seen:
             continue

@@ -56,12 +56,13 @@ def run(
     selected = read_jsonl(set_dir / "cases.jsonl", Case)
     if cases is not None:
         wanted = [ln.strip() for ln in cases.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        unknown = sorted(set(wanted) - {c.case_id for c in selected})
+        wanted_set = set(wanted)
+        unknown = sorted(wanted_set - {c.case_id for c in selected})
         if unknown:
             raise typer.BadParameter(
                 f"case_id desconhecido: {', '.join(unknown)}", param_hint="--cases"
             )
-        selected = [c for c in selected if c.case_id in set(wanted)]
+        selected = [c for c in selected if c.case_id in wanted_set]
     out.mkdir(parents=True, exist_ok=True)
     endpoint = Endpoint.from_env(base_url, model)
     with Client(endpoint, request_log=out / "requests.jsonl") as client:

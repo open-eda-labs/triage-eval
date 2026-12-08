@@ -235,3 +235,53 @@ def test_cli_cases_restricts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     code, out = invoke(tmp_path, f"{CASES[3].case_id}\n\n{CASES[1].case_id}\n")
     assert code == 0, out
     assert seen == [CASES[1].case_id, CASES[3].case_id]
+
+
+def _kw() -> dict[str, object]:
+    return {"model": "m", "no_think": False, "response_format": "none", "set_version": "v1"}
+
+
+def test_resume_truncated_last_line(tmp_path: Path) -> None:
+    with client(ok(good())) as c:
+        run_set(CASES[:3], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    path = tmp_path / "results.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(lines[0] + lines[1] + lines[2][:40])
+    with client(ok(good())) as c:
+        res = run_set(CASES[:3], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    ids = [r.case_id for r in read_jsonl(path, RunResult)]
+    assert ids == [c.case_id for c in CASES[:3]]
+    assert len(res) == 3
+
+
+def test_resume_missing_trailing_newline(tmp_path: Path) -> None:
+    with client(ok(good())) as c:
+        run_set(CASES[:2], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    path = tmp_path / "results.jsonl"
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    with client(ok(good())) as c:
+        run_set(CASES[:3], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    assert len(read_jsonl(path, RunResult)) == 3
+
+
+def test_resume_corrupt_middle_line_raises(tmp_path: Path) -> None:
+    with client(ok(good())) as c:
+        run_set(CASES[:3], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    path = tmp_path / "results.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(lines[0] + b"{lixo\n" + lines[2])
+    with client(ok(good())) as c, pytest.raises(ValueError, match="linha 2"):
+        run_set(CASES[:3], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+
+
+def test_resume_meta_mismatch_raises(tmp_path: Path) -> None:
+    with client(ok(good())) as c:
+        run_set(CASES[:1], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+        kw = _kw() | {"model": "outro"}
+        with pytest.raises(ValueError, match="model"):
+            run_set(CASES[:2], tmp_path, c, REG, PROMPT, **kw)  # type: ignore[arg-type]
+
+
+def test_deeply_nested_reply_is_output_invalid() -> None:
+    r = run(client(lambda _: reply("[" * 100000)))
+    assert r.recommendation["failure_reason"] == "output_invalid"
