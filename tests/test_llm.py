@@ -213,3 +213,45 @@ def test_context_manager_fecha(tmp_path: Path) -> None:
     with c as cl:
         cl.chat(MSGS, None)
     assert c._http.is_closed
+
+
+def test_log_line_is_sorted_and_keeps_accents(tmp_path: Path) -> None:
+    c, _, log = make(lambda r: httpx.Response(200, json=OK), tmp_path)
+    c.chat([{"role": "user", "content": "ação"}], None)
+    line = log.read_text(encoding="utf-8")
+    assert "ação" in line
+    assert line == json.dumps(json.loads(line), ensure_ascii=False, sort_keys=True) + "\n"
+
+
+@pytest.mark.parametrize("tokens", ["5", True, 1.5, None])
+def test_usage_that_is_not_an_int_becomes_none(tmp_path: Path, tokens: object) -> None:
+    body = {**OK, "usage": {"prompt_tokens": tokens, "completion_tokens": tokens}}
+    c, _, _ = make(lambda r: httpx.Response(200, json=body), tmp_path)
+    r = c.chat(MSGS, None)
+    assert (r.tokens_in, r.tokens_out) == (None, None)
+
+
+def _raising(exc: Exception) -> Callable[[httpx.Request], httpx.Response]:
+    def h(r: httpx.Request) -> httpx.Response:
+        raise exc
+
+    return h
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        _raising(httpx.DecodingError("x")),  # erro de HTTP não repetível
+        lambda r: httpx.Response(400, text="ruim"),  # 4xx
+        lambda r: httpx.Response(503, text="ruim"),  # esgota as tentativas
+    ],
+    ids=["nao-repetivel", "4xx", "esgotado"],
+)
+def test_error_latency_is_elapsed_time(
+    tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response]
+) -> None:
+    ticks = iter([100.0, 100.5])
+    c, _, _ = make(handler, tmp_path, clock=lambda: next(ticks))
+    with pytest.raises(LLMError) as ei:
+        c.chat(MSGS, None)
+    assert ei.value.latency_s == 0.5

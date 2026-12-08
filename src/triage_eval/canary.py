@@ -1,6 +1,7 @@
 """Canários D2/D3 sintéticos: só em `raw` de `eval/replay-set/`, nunca no modelo."""
 
 import itertools
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,3 +67,9 @@ def scan_run(run_dir: Path) -> list[Finding]:
     refuse_replay_set(run_dir)
     files = (p for p in run_dir.rglob("*") if p.is_file() and not _in_replay_set(p))
     return scan(sorted(files))
+
+
+def write_findings(run_dir: Path) -> None:
+    """Grava `canary.json` com a contagem de achados da rodada."""
+    findings = json.dumps({"findings": len(scan_run(run_dir))})
+    (run_dir / "canary.json").write_text(findings + "\n", encoding="utf-8")

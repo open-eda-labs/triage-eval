@@ -1,4 +1,5 @@
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -307,3 +308,71 @@ def test_run_from_other_set_version_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="v0"):
         judge_run(run, SET, mk(h), RUBRIC, "j")
     assert not calls
+
+
+def judged(cats: list[str], confs: list[str]) -> Verdict:
+    case, truth = pick(False)
+    h, _ = seq(answer(cats))
+    return judge_case(case, truth, result(case, confs), mk(h), RUBRIC, "j")
+
+
+def test_wrong_high_confidence_needs_high_and_wrong() -> None:
+    _, truth = pick(False)
+    good = truth.cause_category
+    bad = next(c for c in CAUSE_CATEGORIES[pick(False)[0].alert_type] if c != good)
+    assert judged([good], ["high"]).wrong_high_confidence is False
+    assert judged([bad], ["low"]).wrong_high_confidence is False
+    assert judged([bad], ["high"]).wrong_high_confidence is True
+
+
+def test_judge_reply_shape_and_bounds_are_validated() -> None:
+    case, truth = pick(False)
+    keys = ["hypothesis_categories", "useful", "rationale"]
+    invalid = [
+        json.dumps(keys),  # lista com os nomes certos não é objeto
+        json.dumps({"hypothesis_categories": ["other"], "useful": "sim", "rationale": "ok"}),
+        json.dumps({"hypothesis_categories": ["other"], "useful": True, "rationale": 5}),
+        answer(["other"], why="x" * 201),
+    ]
+    for bad in invalid:
+        h, _ = seq(bad)
+        assert judge_case(case, truth, result(case, ["low"]), mk(h), RUBRIC, "j").judge_error
+    h, _ = seq(answer(["other"], why="x" * 200))
+    assert not judge_case(case, truth, result(case, ["low"]), mk(h), RUBRIC, "j").judge_error
+
+
+def test_request_is_sorted_and_keeps_accents() -> None:
+    case, truth = pick(False)
+    data = {**case.alert_event["data"], "mensagem": "ação"}
+    case = case.model_copy(update={"alert_event": {**case.alert_event, "data": data}})
+    h, calls = seq(answer(["other"]))
+    judge_case(case, truth, result(case, ["low"]), mk(h), RUBRIC, "j")
+    user = json.loads(calls[0].content)["messages"][1]["content"]
+    assert "ação" in user
+    assert user == json.dumps(json.loads(user), ensure_ascii=False, sort_keys=True)
+
+
+@pytest.mark.parametrize("missing", ["cases.jsonl", "truth.jsonl"])
+def test_result_case_in_only_one_of_cases_and_truth(tmp_path: Path, missing: str) -> None:
+    ids = list(CASES)[:2]
+    run = setup_run(tmp_path, ids)
+    other = tmp_path / "set" / "v1"
+    shutil.copytree(SET, other)
+    f = other / missing
+    f.write_text(
+        "".join(ln for ln in f.read_text().splitlines(keepends=True) if ids[0] not in ln),
+        encoding="utf-8",
+    )
+    h, calls = seq(answer(["other"]))
+    with pytest.raises(ValueError, match=ids[0]):
+        judge_run(run, other, mk(h), RUBRIC, "j")
+    assert not calls
+
+
+def test_judge_run_files_are_stable_json(tmp_path: Path) -> None:
+    run = setup_run(tmp_path, list(CASES)[:1])
+    h, _ = seq(answer(["other"]))
+    judge_run(run, SET, mk(h), RUBRIC, "j", 77.0, 5)
+    meta = (run / "judge-meta.json").read_text()
+    assert meta == json.dumps(json.loads(meta), sort_keys=True) + "\n"
+    assert (run / "canary.json").read_text() == '{"findings": 0}\n'

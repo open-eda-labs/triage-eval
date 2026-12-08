@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 from fractions import Fraction
 from pathlib import Path
 
@@ -447,3 +448,140 @@ def test_judge_equal_to_tested_model_refused(tmp_path: Path) -> None:
     run = make_run(tmp_path / "a", EVID[:10], useful=10, model="juiz")
     with pytest.raises(ValueError, match="mesmo modelo"):
         compute(run, None, SET, GOOD, small_gates(tmp_path))
+
+
+def write_review_runs_in(
+    tmp_path: Path, name: str, parts: list[tuple[Path, list[str]]], csv_parts: list[Path]
+) -> tuple[Path, Path]:
+    """Chave com todas as `parts`, mas CSV só com as linhas das rodadas em `csv_parts`."""
+    d = tmp_path / name
+    d.mkdir()
+    entries = [(run, c) for run, ids in parts for c in ids]
+    key = {f"r{i:02d}": {"run": str(run), "case_id": c} for i, (run, c) in enumerate(entries, 1)}
+    (d / "k.json").write_text(json.dumps(key), encoding="utf-8")
+    with (d / "r.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(COLUMNS)
+        for rid, k in key.items():
+            if Path(k["run"]) in csv_parts:
+                w.writerow([rid, "t", "{}", "[]", "{}", "{}", "s", "s", ""])
+    return d / "r.csv", d / "k.json"
+
+
+def test_audit_must_match_runs_in_key_and_in_csv(tmp_path: Path) -> None:
+    local, retry, ids = _pair(tmp_path)
+    gates = small_gates(tmp_path)
+    parts = [(local, ids[:2]), (retry, ids[2:4])]
+    ok = write_review_runs_in(tmp_path, "ok", parts, [local, retry])
+    assert compute(local, retry, SET, GOOD, gates, ok).overall == GO
+    # a chave nomeia as duas rodadas, mas o CSV só tem linhas da local
+    csv_short = write_review_runs_in(tmp_path, "csv", parts, [local])
+    assert compute(local, retry, SET, GOOD, gates, csv_short).judge_problem
+    # o CSV cobre as rodadas do relatório, mas a chave nomeia uma a mais
+    other = make_run(tmp_path / "c", ids[:2], useful=2)
+    extra = write_review_runs_in(tmp_path, "key", [*parts, (other, ids[:1])], [local, retry])
+    assert compute(local, retry, SET, GOOD, gates, extra).judge_problem
+
+
+def test_labels_distinguish_useful_from_cause(tmp_path: Path) -> None:
+    ids = EVID[:10]
+    run = make_run(tmp_path / "a", ids, useful=0)
+    review = write_review(tmp_path, run, ids, "s", "n")
+    _, m = row(compute(run, None, SET, BAD, small_gates(tmp_path), labels=review))
+    assert (m["useful"].hits, m["cause_in_top3"].hits) == (10, 0)
+
+
+def test_labels_cause_dash_only_without_evidence(tmp_path: Path) -> None:
+    ids = EVID[:3] + NOEV[:2]
+    run = make_run(tmp_path / "a", ids, useful=0, nee=set(NOEV[:2]))
+    key = {f"r{i:02d}": {"run": str(run), "case_id": c} for i, c in enumerate(ids, 1)}
+    kp = tmp_path / "k.json"
+    kp.write_text(json.dumps(key), encoding="utf-8")
+
+    def review(cause_dash_ids: set[str]) -> tuple[Path, Path]:
+        cp = tmp_path / "r.csv"
+        with cp.open("w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(COLUMNS)
+            for rid, k in key.items():
+                dash = "-" if k["case_id"] in cause_dash_ids else "s"
+                w.writerow([rid, "t", "{}", "[]", "{}", "{}", "s", dash, ""])
+        return cp, kp
+
+    gates = small_gates(tmp_path, 1)
+    rep = compute(run, None, SET, BAD, gates, labels=review(set(NOEV[:2])))
+    assert rep.labels_used
+    assert row(rep)[1]["cause_in_top3"].den == 3
+    with pytest.raises(ValueError, match="sem valor num caso com evidência"):
+        compute(run, None, SET, BAD, gates, labels=review({EVID[0]}))
+
+
+def test_labels_malformed_key_names_review_id(tmp_path: Path) -> None:
+    ids = EVID[:10]
+    run = make_run(tmp_path / "a", ids, useful=0)
+    cp, kp = write_review(tmp_path, run, ids, "s", "s")
+    key = json.loads(kp.read_text())
+    del key["r02"]["case_id"]
+    kp.write_text(json.dumps(key), encoding="utf-8")
+    with pytest.raises(ValueError, match="malformada: r02"):
+        compute(run, None, SET, BAD, small_gates(tmp_path), labels=(cp, kp))
+
+
+def test_missing_retry_cases_file_names_path(tmp_path: Path) -> None:
+    local, retry, _ = _pair(tmp_path)
+    (local / "retry-cases.txt").unlink()
+    with pytest.raises(ValueError, match=re.escape(str(local / "retry-cases.txt"))):
+        compute(local, retry, SET, GOOD, small_gates(tmp_path))
+
+
+def test_only_the_combined_row_decides(tmp_path: Path) -> None:
+    local, retry, _ = _pair(tmp_path)
+    rep = compute(local, retry, SET, GOOD, small_gates(tmp_path))
+    assert [(r.name, r.decision) for r in rep.rows] == [
+        ("local", False),
+        ("local + Gemma", True),
+        ("Gemma (casos refeitos)", False),
+    ]
+    solo = compute(local, None, SET, GOOD, small_gates(tmp_path))
+    assert [r.decision for r in solo.rows] == [True]
+
+
+def test_render_formats_canaries_and_latency(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "a", EVID[:10], useful=10, latency=10.0)
+    text = render(compute(run, None, SET, GOOD, small_gates(tmp_path)))
+    assert "| Achados de canário | 0 Go |" in text
+    assert "| Mediana de latência (s) | 10.0 Go |" in text
+    assert "| Útil | 1.000 (10/10) Go |" in text
+    assert "limite superior" not in text
+
+
+def test_render_warns_only_with_more_than_one_row(tmp_path: Path) -> None:
+    local, retry, _ = _pair(tmp_path)
+    assert "limite superior" in render(compute(local, retry, SET, GOOD, small_gates(tmp_path)))
+
+
+def test_cli_go_and_no_go_exit_codes(tmp_path: Path) -> None:
+    ids = EVID[:10]
+    run = make_run(tmp_path / "a", ids, useful=10)
+    cp, kp = write_review(tmp_path, run, ids, "s", "s")
+    out = tmp_path / "rep.md"
+    args = [
+        *("report", "--local", str(run), "--set", str(SET), "--out", str(out)),
+        *("--review", str(cp), "--key", str(kp), "--gates", str(small_gates(tmp_path))),
+    ]
+    res = CliRunner().invoke(app, args)
+    assert (res.exit_code, res.stdout) == (0, f"Go: {out}\n")
+    (run / "note.txt").write_text(CANARIES[0], encoding="utf-8")
+    assert CliRunner().invoke(app, args).exit_code == 6
+
+
+def test_cli_report_error_goes_to_stderr_and_parent_may_exist(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "a", EVID[:10], useful=10)
+    out = tmp_path / "x" / "y" / "rep.md"
+    args = ["report", "--set", str(SET), "--out", str(out), "--gates", str(GATES), "--local"]
+    assert CliRunner().invoke(app, [*args, str(run)]).exit_code == 5
+    assert CliRunner().invoke(app, [*args, str(run)]).exit_code == 5
+    res = CliRunner().invoke(app, [*args, str(tmp_path / "nada")])
+    assert res.exit_code == 2
+    assert "arquivo ausente" in res.stderr
+    assert res.stdout == ""

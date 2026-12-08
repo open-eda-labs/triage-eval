@@ -170,7 +170,7 @@ def _audit_problem(review: tuple[Path, Path], expected: set[Path]) -> str:
     """Vazio se a chave e as linhas auditadas cobrem exatamente as rodadas do relatório."""
     csv_path, key_path = review
     key = _key(key_path)
-    ids = {row[0] for _, row in list(_records(csv_path))[1:]}
+    ids = {row[0] for _, row in _records(csv_path)}  # o cabeçalho não está na chave
     try:
         named = {Path(k["run"]).resolve() for k in key.values()}
         audited = {Path(key[i]["run"]).resolve() for i in ids if i in key}
@@ -206,12 +206,8 @@ def _labels(
     csv_path, key_path = review
     key = _key(key_path)
     out: dict[str, tuple[bool, bool | None]] = {}
-    header = False
     for line, row in _records(csv_path):
-        if not header:
-            header = True
-            continue
-        k = key.get(row[0])
+        k = key.get(row[0])  # o cabeçalho não está na chave: cai no continue
         if k is None:
             continue
         try:
@@ -237,7 +233,6 @@ def _row(
     canaries: int,
     gates: Gates,
     note: str,
-    judge_ok: bool,
     cap_wrong: bool,
     decision: bool = False,
 ) -> Row:
@@ -273,7 +268,7 @@ def _row(
     n_insufficient = n < gates.n_min
     if NO_GO in verdicts:
         final = NO_GO
-    elif verdicts - {GO, None} or n_insufficient or not judge_ok:
+    elif verdicts - {GO, None} or n_insufficient:
         final = REPEAT
     else:
         final = GO
@@ -334,8 +329,6 @@ def compute(
         llab = _labels(labels, local_run, judged, truths)
         if retry_run:
             rlab = _labels(labels, retry_run, rjudged, truths)
-    local_ok = valid or llab is not None
-    retry_ok = valid or rlab is not None
 
     def entry(res: RunResult, ver: Verdict, lab: tuple[bool, bool | None] | None) -> _Entry:
         t = truths[res.case_id]
@@ -356,10 +349,10 @@ def compute(
     def rentry(c: str) -> _Entry:
         return entry(rres[c], rver[c], rlab.get(c) if rlab else None)
 
-    def note(ok: bool, used: bool, what: str) -> str:
+    def note(used: bool, what: str) -> str:
         if used:
             return "rótulos do Rafa"
-        if invalid and not ok:
+        if invalid:
             return (
                 f"juiz inválido; rótulos do Rafa não cobrem {what}" if labels else "juiz inválido"
             )
@@ -372,15 +365,13 @@ def compute(
         latency,
         canaries,
         g,
-        note(local_ok, llab is not None, "a rodada local"),
-        local_ok,
+        note(llab is not None, "a rodada local"),
         invalid,
         decision=retry_run is None,
     )
     rows = [local_row]
     if retry_run:
         comb_ids = sorted({c for c in judged if c not in rres} | rjudged)
-        both = local_ok and retry_ok
         rows.append(
             _row(
                 "local + Gemma",
@@ -388,10 +379,7 @@ def compute(
                 None,
                 canaries,
                 g,
-                note(both, llab is not None and rlab is not None, "os casos refeitos")
-                if invalid
-                else "",
-                both,
+                note(llab is not None and rlab is not None, "os casos refeitos"),
                 invalid,
                 decision=True,
             )
@@ -403,8 +391,7 @@ def compute(
                 None,
                 canaries,
                 g,
-                note(retry_ok, rlab is not None, "os casos refeitos"),
-                retry_ok,
+                note(rlab is not None, "os casos refeitos"),
                 invalid,
             )
         )

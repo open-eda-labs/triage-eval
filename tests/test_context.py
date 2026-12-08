@@ -53,3 +53,12 @@ def test_schema_accepts_example_and_rejects_extra() -> None:
     assert not list(v.iter_errors(part))
     assert list(v.iter_errors({**part, "extra": 1}))
     assert list(v.iter_errors({**part, "hypotheses": [{**part["hypotheses"][0], "x": 1}]}))
+
+
+def test_user_message_is_sorted_and_keeps_accents() -> None:
+    case = CASES[0]
+    data = {**case.alert_event["data"], "mensagem": "ação"}
+    case = case.model_copy(update={"alert_event": {**case.alert_event, "data": data}})
+    user = build_messages(case, PROMPT, False)[1]["content"]
+    assert "ação" in user
+    assert user == json.dumps(json.loads(user), ensure_ascii=False, sort_keys=True)

@@ -106,3 +106,10 @@ def test_cli_run_exits_3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         ["run", "--set", str(SET), "--out", str(out), "--base-url", "http://x/v1", "--model", "m"],
     )
     assert res.exit_code == 3
+
+
+def test_only_eval_followed_by_replay_set_is_frozen(tmp_path: Path) -> None:
+    for parts in (("eval", "outra"), ("outra", "replay-set"), ("replay-set", "eval")):
+        d = tmp_path.joinpath(*parts)
+        d.mkdir(parents=True)
+        assert scan_run(d) == []

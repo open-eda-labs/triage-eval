@@ -353,3 +353,59 @@ def test_cli_timeout_attempts_recorded_and_run_value_error_exits_2(
     res = CliRunner().invoke(app, [*args, "--model", "outro"])
     assert res.exit_code == 2
     assert "retomada incompatível" in res.output
+
+
+def test_failed_output_is_not_enough_evidence_false() -> None:
+    r = run(client(lambda _: reply("lixo")))
+    assert r.recommendation["not_enough_evidence"] is False
+    assert r.recommendation["status"] == "failed"
+
+
+def test_list_with_model_keys_is_output_invalid() -> None:
+    r = run(
+        client(
+            lambda _: reply(
+                json.dumps(sorted(["hypotheses", "not_enough_evidence", "suggested_action"]))
+            )
+        )
+    )
+    assert r.recommendation["failure_reason"] == "output_invalid"
+
+
+def test_latency_adds_assembly_time_when_llm_fails() -> None:
+    ticks = iter([10.0, 10.5])
+    r = run(client(lambda _: httpx.Response(400, text="x")), clock=lambda: next(ticks))
+    assert r.recommendation["failure_reason"] == "model_error"
+    assert 0.5 <= r.latency_s < 1.5
+
+
+def test_resume_when_only_line_is_truncated(tmp_path: Path) -> None:
+    path = tmp_path / "results.jsonl"
+    path.write_bytes(b'{"case_id": "x"')
+    with client(ok(good())) as c:
+        res = run_set(CASES[:2], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    assert len(res) == 2
+    assert [r.case_id for r in read_jsonl(path, RunResult)] == [c.case_id for c in CASES[:2]]
+
+
+def test_load_done_completes_missing_newline(tmp_path: Path) -> None:
+    with client(ok(good())) as c:
+        run_set(CASES[:2], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    path = tmp_path / "results.jsonl"
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    from triage_eval.run import _load_done
+
+    assert len(_load_done(path, RunResult)) == 2
+    assert path.read_bytes().endswith(b"\n")
+    assert len(path.read_bytes().splitlines()) == 2
+
+
+def test_run_set_creates_nested_out_dir_and_meta_is_sorted(tmp_path: Path) -> None:
+    out = tmp_path / "a" / "b"
+    with client(ok(good())) as c:
+        run_set(CASES[:1], out, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    for name in ("meta.json", "canary.json"):
+        text = (out / name).read_text(encoding="utf-8")
+        assert text == json.dumps(json.loads(text), sort_keys=True) + "\n"
+    assert json.loads((out / "meta.json").read_text())["api_model"] == "m"
+    assert (out / "canary.json").read_text() == '{"findings": 0}\n'

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from triage_eval.canary import refuse_replay_set, scan_run
+from triage_eval.canary import refuse_replay_set, write_findings
 from triage_eval.jsonl import append_jsonl, read_jsonl
 from triage_eval.llm import Client, LLMError
 from triage_eval.models import CAUSE_CATEGORIES, Case, RunResult, Truth, Verdict
@@ -100,8 +100,8 @@ def judge_case(
         useful=out["useful"],
         cause_in_top3=None if truth.expected_not_enough_evidence else truth.cause_category in cats,
         wrong_high_confidence=any(
-            h["confidence"] == "high" and c != truth.cause_category
-            for h, c in zip(hyps, cats, strict=True)
+            h["confidence"] == "high" and cats[i] != truth.cause_category
+            for i, h in enumerate(hyps)
         ),
         rationale=out["rationale"],
     )
@@ -165,8 +165,5 @@ def judge_run(
         seen.add(res.case_id)
     retry = [v.case_id for v in verdicts if not v.useful and not v.judge_error]
     (run_dir / "retry-cases.txt").write_text("".join(f"{c}\n" for c in retry), encoding="utf-8")
-    n = len(scan_run(run_dir))
-    (run_dir / "canary.json").write_text(
-        json.dumps({"findings": n}, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    write_findings(run_dir)
     return verdicts

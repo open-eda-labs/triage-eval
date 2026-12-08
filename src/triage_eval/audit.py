@@ -163,9 +163,10 @@ def score(csv_path: Path, key_path: Path, threshold: float) -> Agreement:
                 raise ValueError(f"linha {line}: cabeçalho inesperado")
             header = True
             continue
-        if len(row) != len(COLUMNS):
-            raise ValueError(f"linha {line}: número de colunas inesperado")
-        rec = dict(zip(COLUMNS, row, strict=True))
+        try:
+            rec = dict(zip(COLUMNS, row, strict=True))
+        except ValueError:
+            raise ValueError(f"linha {line}: número de colunas inesperado") from None
         if rec["review_id"] not in key:
             raise ValueError(f"linha {line}: review_id {rec['review_id']!r} fora da chave")
         k = key[rec["review_id"]]

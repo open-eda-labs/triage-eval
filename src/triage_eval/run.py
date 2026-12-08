@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from triage_eval.canary import refuse_replay_set, scan_run
+from triage_eval.canary import refuse_replay_set, write_findings
 from triage_eval.context import PROMPT_VERSION, build_messages, model_output_schema
 from triage_eval.contract import validate_recommendation
 from triage_eval.jsonl import append_jsonl
@@ -167,9 +167,8 @@ def _load_done[T: BaseModel](path: Path, model: type[T]) -> list[T]:
             with path.open("ab") as f:
                 f.write(b"\n")
             good_end = pos + 1
-    if (good_end < len(data) and not done) or (good_end < len(data) and data[good_end:] != b""):
-        with path.open("r+b") as f:
-            f.truncate(good_end)
+    with path.open("r+b") as f:  # corta a cauda truncada; sem cauda é no-op
+        f.truncate(good_end)
     return done
 
 
@@ -227,8 +226,5 @@ def run_set(
         append_jsonl(results_path, res)
         done.append(res)
         seen.add(case.case_id)
-    n = len(scan_run(out_dir))
-    (out_dir / "canary.json").write_text(
-        json.dumps({"findings": n}, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    write_findings(out_dir)
     return done

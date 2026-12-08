@@ -1,11 +1,12 @@
 import csv
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from triage_eval.audit import COLUMNS, sample, score
+from triage_eval.audit import COLUMNS, _cell, sample, score
 from triage_eval.canary import CANARIES, CANARY_CORES
 from triage_eval.cli import app
 from triage_eval.jsonl import read_jsonl, write_jsonl
@@ -263,4 +264,80 @@ def test_review_id_without_verdict_is_value_error(tmp_path: Path) -> None:
     kept = (run / "verdicts.jsonl").read_text().splitlines()[1:]
     (run / "verdicts.jsonl").write_text("\n".join(kept) + "\n")
     with pytest.raises(ValueError, match="sem veredicto"):
+        score(p, tmp_path / "blind-review.key.json", 0.8)
+
+
+def copy_set(tmp_path: Path, drop_from: str, case_id: str) -> Path:
+    dest = tmp_path / "set" / "v1"
+    shutil.copytree(SET, dest)
+    f = dest / drop_from
+    f.write_text(
+        "".join(
+            ln
+            for ln in f.read_text(encoding="utf-8").splitlines(keepends=True)
+            if case_id not in ln
+        ),
+        encoding="utf-8",
+    )
+    return dest
+
+
+@pytest.mark.parametrize("missing", ["cases.jsonl", "truth.jsonl"])
+def test_case_in_only_one_of_cases_and_truth(tmp_path: Path, missing: str) -> None:
+    run = make_run(tmp_path / "run")
+    cid = read_jsonl(run / "results.jsonl", RunResult)[0].case_id
+    other = copy_set(tmp_path, missing, cid)
+    with pytest.raises(ValueError, match=cid):
+        sample([run], other, 1, out_dir=tmp_path / "o")
+
+
+def test_judge_errors_and_orphan_verdicts_leave_the_pool(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run", n_per_type=4)
+    results = read_jsonl(run / "results.jsonl", RunResult)
+    verdicts = read_jsonl(run / "verdicts.jsonl", Verdict)
+    write_jsonl(run / "results.jsonl", results[1:])  # veredicto 0 sem resultado
+    write_jsonl(
+        run / "verdicts.jsonl",
+        [verdicts[0], verdicts[1].model_copy(update={"judge_error": True}), *verdicts[2:]],
+    )
+    rows = read_rows(sample([run], SET, 1, all_cases=True, out_dir=tmp_path / "o"))
+    assert len(rows) == 1 + 20 - 2
+
+
+def test_pool_order_ignores_run_argument_order(tmp_path: Path) -> None:
+    a, b = make_run(tmp_path / "a"), make_run(tmp_path / "b")
+    sample([a, b], SET, 3, all_cases=True, out_dir=tmp_path / "ab")
+    sample([b, a], SET, 3, all_cases=True, out_dir=tmp_path / "ba")
+    for name in ("blind-review-all.csv", "blind-review-all.key.json"):
+        assert (tmp_path / "ab" / name).read_text(encoding="utf-8") == (
+            tmp_path / "ba" / name
+        ).read_text(encoding="utf-8")
+
+
+def test_out_dir_parents_and_key_format(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "rodada-ç")
+    out = tmp_path / "x" / "y"
+    sample([run], SET, 1, out_dir=out)
+    key = json.loads((out / "blind-review.key.json").read_text(encoding="utf-8"))
+    text = (out / "blind-review.key.json").read_text(encoding="utf-8")
+    assert text == json.dumps(key, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    assert "rodada-ç" in text
+
+
+def test_cell_is_sorted_and_keeps_accents() -> None:
+    assert _cell({"b": 1, "a": "ação"}) == '{"a": "ação", "b": 1}'
+
+
+def test_default_sample_is_not_all(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run", n_per_type=4)
+    assert len(read_rows(sample([run], SET, 1, out_dir=tmp_path))) == 16
+
+
+def test_wrong_column_count_is_value_error(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "run")
+    p = sample([run], SET, 1, out_dir=tmp_path)
+    fill(p, ["s"] * 15, ["s"] * 15)
+    with p.open("a", encoding="utf-8") as f:
+        f.write("r01,s\n")
+    with pytest.raises(ValueError, match="número de colunas inesperado"):
         score(p, tmp_path / "blind-review.key.json", 0.8)
