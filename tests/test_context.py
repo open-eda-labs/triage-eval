@@ -1,0 +1,55 @@
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+from jsonschema import Draft202012Validator
+
+from triage_eval.canary import CANARIES, CANARY_CORES
+from triage_eval.context import PROMPT_VERSION, build_messages, load_prompt, model_output_schema
+from triage_eval.jsonl import read_jsonl
+from triage_eval.models import Case
+
+ROOT = Path(__file__).parent.parent
+CASES = read_jsonl(ROOT / "eval/replay-set/v1/cases.jsonl", Case)
+PROMPT = load_prompt(ROOT / "prompts/triage.v1.md")
+EXAMPLES = yaml.safe_load(
+    (ROOT / "tests/fixtures/contract-examples/recommendation.yaml").read_text()
+)
+MODEL_KEYS = ("hypotheses", "not_enough_evidence", "suggested_action")
+
+
+def test_prompt_version() -> None:
+    assert PROMPT_VERSION == "triage.v1"
+
+
+def test_cases_count() -> None:
+    assert len(CASES) == 55
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c.case_id)
+def test_messages_clean(case: Case) -> None:
+    msgs = build_messages(case, PROMPT, no_think=False)
+    text = json.dumps(msgs, ensure_ascii=False)
+    for bad in (*CANARIES, *CANARY_CORES, '"raw"', "dataref", "rule_name", "traceparent"):
+        assert bad not in text
+    assert case.alert_event["data"]["rule_id"] in text
+    assert case.alert_event["data"]["service"] in text
+    assert all(e.query_id in text for e in case.evidence)
+    assert [m["role"] for m in msgs] == ["system", "user"]
+
+
+def test_no_think() -> None:
+    assert build_messages(CASES[0], PROMPT, True)[1]["content"].endswith("/no_think")
+    assert "/no_think" not in build_messages(CASES[0], PROMPT, False)[1]["content"]
+
+
+def test_schema_accepts_example_and_rejects_extra() -> None:
+    ex = next(e for e in EXAMPLES if e["name"] == "triage-hypotheses")["doc"]
+    part = {k: ex[k] for k in MODEL_KEYS}
+    v = Draft202012Validator(
+        model_output_schema(), format_checker=Draft202012Validator.FORMAT_CHECKER
+    )
+    assert not list(v.iter_errors(part))
+    assert list(v.iter_errors({**part, "extra": 1}))
+    assert list(v.iter_errors({**part, "hypotheses": [{**part["hypotheses"][0], "x": 1}]}))
