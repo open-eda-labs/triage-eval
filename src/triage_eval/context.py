@@ -2,11 +2,12 @@
 
 import copy
 import json
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
 from triage_eval.contract import recommendation_schema
-from triage_eval.models import Case
+from triage_eval.models import Evidence
 
 PROMPT_VERSION = "triage.v1"
 
@@ -15,12 +16,18 @@ def load_prompt(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def build_messages(case: Case, prompt_text: str, no_think: bool) -> list[dict[str, str]]:
-    ev = case.alert_event
+def load_default_prompt() -> str:
+    """O prompt `PROMPT_VERSION` empacotado, para quem instala o pacote sem o checkout."""
+    return resources.files(__package__).joinpath(f"prompts/{PROMPT_VERSION}.md").read_text("utf-8")
+
+
+def build_messages(
+    ev: dict[str, Any], evidence: list[Evidence], prompt_text: str, no_think: bool
+) -> list[dict[str, str]]:
     data = {k: v for k, v in ev["data"].items() if k != "rule_name"}
     block = {
         "event": {"source": ev["source"], "id": ev["id"], "data": data},
-        "evidence": [e.model_dump() for e in case.evidence],
+        "evidence": [e.model_dump() for e in evidence],
     }
     user = json.dumps(block, ensure_ascii=False, sort_keys=True)
     if no_think:

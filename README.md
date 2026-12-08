@@ -11,7 +11,7 @@ P1 (replay offline da triagem) está implementada: gerador do conjunto, runner, 
 - `src/triage_eval/`: pacote e CLI `triage-eval`.
 - `eval/replay-set/v1/`: `cases.jsonl`, `truth.jsonl` e `SEED`. Os canários D2/D3 vivem só em `raw`.
 - `prompts/`: `triage.v1.md` (triagem) e `judge.v1.md` (rubrica do juiz).
-- `queries.yaml`: consultas fixas por regra. `runbooks/`: um por tipo. `gates/g-p1.yaml`: limiares.
+- `queries.yaml` e `prompts/triage.v1.md`: links para os arquivos empacotados em `src/triage_eval/` (o pacote instalado por commit não vê a raiz). `queries.yaml` guarda as consultas fixas por regra. `runbooks/`: um por tipo. `gates/g-p1.yaml`: limiares.
 - `runs/<id>/`: rodadas (no `.gitignore`). `eval/blind-review.csv` e `.key.json`: auditoria cega de 15 casos; `eval/blind-review-all.csv` e `.key.json`: a variante `--all`.
 
 ## Como rodar
@@ -28,6 +28,31 @@ Python 3.13 e `uv`. Rode `uv sync --locked` e use `uv run triage-eval <comando> 
 8. `report --local runs/local --retry runs/retry --set eval/replay-set/v1 --review eval/blind-review.csv --out docs/replay-report.md`: `--review` (15 casos) decide a validade do juiz, e só vale se a chave e as linhas auditadas cobrirem exatamente as rodadas do relatório e o juiz e a rubrica forem os mesmos em `local` e `retry`; senão o veredicto é no máximo "repetir". `--labels eval/blind-review-all.csv` (opcional, chave em `--labels-key`) só entra com o juiz inválido: os rótulos do Rafa substituem os do juiz e nunca validam o juiz. O relatório recusa `retry` com casos fora de `runs/local/retry-cases.txt`, rodada de outro conjunto que `--set` e juiz igual ao modelo testado. sai com 0 (Go), 5 (repetir) ou 6 (No-Go). O veredicto vem da linha de decisão ("local + Gemma" com retry, senão "local"); como o Gemma só refaz o que o juiz escolheu, a linha combinada é um limite superior. A mediana de latência local e a soma dos canários valem para o veredicto inteiro.
 
 `canary --run runs/<id>` roda o gate sozinho (sai com 3 se achar). Entrada inválida (`ValueError`) sai com 2 em `run`, `canary`, `judge`, `audit` e `report`.
+
+## Uso como biblioteca
+
+O `alert-triage` instala por commit: `pip install git+https://github.com/open-eda-labs/triage-eval@<sha>` (ADR-0013). O registro de consultas e o prompt vão dentro do pacote.
+
+```python
+from triage_eval import Client, Endpoint, Evidence, QueryRegistry, load_default_prompt, triage
+
+registry = QueryRegistry.load_default()  # triage_eval/queries.yaml
+prompt = load_default_prompt()  # triage_eval/prompts/triage.v1.md (PROMPT_VERSION)
+with Client(Endpoint.from_env(base_url, model)) as client:
+    res = triage(
+        alert_event,
+        evidence,
+        client,
+        registry,
+        prompt,
+        model="m",
+        no_think=True,
+        response_format="json_object",
+    )
+res.recommendation  # dict validado contra o contrato; falha vira status "failed"
+```
+
+`res.case_id` é `alert_event["id"]`. É o mesmo código que o `run` do replay executa (`run_case` chama `triage`).
 
 ## Variáveis de ambiente
 

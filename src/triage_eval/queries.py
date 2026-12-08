@@ -1,5 +1,6 @@
 """Registro das consultas fixas (collector + query_id) por regra de alerta."""
 
+from importlib import resources
 from pathlib import Path
 from typing import Self
 
@@ -32,8 +33,17 @@ class QueryRegistry:
         }
 
     @classmethod
+    def parse(cls, text: str) -> Self:
+        return cls(_File.model_validate(yaml.safe_load(text)))
+
+    @classmethod
     def load(cls, path: Path) -> Self:
-        return cls(_File.model_validate(yaml.safe_load(path.read_text(encoding="utf-8"))))
+        return cls.parse(path.read_text(encoding="utf-8"))
+
+    @classmethod
+    def load_default(cls) -> Self:
+        """O registro empacotado, para quem instala o pacote sem o checkout."""
+        return cls.parse(resources.files(__package__).joinpath("queries.yaml").read_text("utf-8"))
 
     def rules(self) -> list[str]:
         return list(self._by_rule)

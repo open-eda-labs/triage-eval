@@ -15,7 +15,7 @@ from triage_eval.context import PROMPT_VERSION, build_messages, model_output_sch
 from triage_eval.contract import validate_recommendation
 from triage_eval.jsonl import append_jsonl
 from triage_eval.llm import Client, LLMError
-from triage_eval.models import Case, RunResult
+from triage_eval.models import Case, Evidence, RunResult
 from triage_eval.queries import QueryRegistry
 
 ResponseFormat = Literal["json_schema", "json_object", "none"]
@@ -49,8 +49,7 @@ def _parse_model_json(text: str) -> Any:
     return json.loads(body)
 
 
-def _base(case: Case, model: str) -> dict[str, Any]:
-    ev = case.alert_event
+def _base(ev: dict[str, Any], model: str) -> dict[str, Any]:
     return {
         "kind": "triage",
         "trace_id": ev["traceparent"].split("-")[1],
@@ -59,9 +58,9 @@ def _base(case: Case, model: str) -> dict[str, Any]:
     }
 
 
-def _failed(case: Case, model: str, reason: str) -> dict[str, Any]:
+def _failed(ev: dict[str, Any], model: str, reason: str) -> dict[str, Any]:
     return {
-        **_base(case, model),
+        **_base(ev, model),
         "status": "failed",
         "failure_reason": reason,
         "hypotheses": [],
@@ -89,26 +88,71 @@ def _hypotheses_ok(hyps: list[Any], allowed: set[tuple[str, str]], registry: Que
     return True
 
 
-def _part_ok(part: Any, case: Case, registry: QueryRegistry) -> bool:
+def _part_ok(part: Any, evidence: list[Evidence], registry: QueryRegistry) -> bool:
     """A parte do modelo tem as chaves certas e só cita evidência do caso e do registro."""
     if not isinstance(part, dict) or set(part) != MODEL_KEYS:
         return False
     hyps = part["hypotheses"]
-    allowed = {(e.collector, e.query_id) for e in case.evidence}
+    allowed = {(e.collector, e.query_id) for e in evidence}
     return isinstance(hyps, list) and _hypotheses_ok(hyps, allowed, registry)
 
 
-def _assemble(case: Case, registry: QueryRegistry, model: str, text: str) -> dict[str, Any]:
+def _assemble(
+    ev: dict[str, Any], evidence: list[Evidence], registry: QueryRegistry, model: str, text: str
+) -> dict[str, Any]:
     try:
         part = _parse_model_json(text)
     except (ValueError, RecursionError):  # saída do modelo não é confiável
-        return _failed(case, model, "output_invalid")
-    if not _part_ok(part, case, registry):
-        return _failed(case, model, "output_invalid")
-    doc = {**_base(case, model), "status": "recommended", **part}
+        return _failed(ev, model, "output_invalid")
+    if not _part_ok(part, evidence, registry):
+        return _failed(ev, model, "output_invalid")
+    doc = {**_base(ev, model), "status": "recommended", **part}
     if validate_recommendation(doc):
-        return _failed(case, model, "output_invalid")
+        return _failed(ev, model, "output_invalid")
     return doc
+
+
+def triage(
+    alert_event: dict[str, Any],
+    evidence: list[Evidence],
+    client: Client,
+    registry: QueryRegistry,
+    prompt_text: str,
+    *,
+    model: str,
+    no_think: bool,
+    response_format: ResponseFormat,
+    clock: Callable[[], float] = time.monotonic,
+) -> RunResult:
+    """Triagem de um evento: o código medido no replay é o que roda em produção (ADR-0013)."""
+    messages = build_messages(alert_event, evidence, prompt_text, no_think)
+    try:
+        chat = client.chat(messages, response_format_payload(response_format))
+    except LLMError as e:
+        t0 = clock()
+        doc = _failed(alert_event, model, e.kind)
+        extra = clock() - t0
+        return RunResult(
+            case_id=alert_event["id"],
+            model=model,
+            recommendation=doc,
+            latency_s=e.latency_s + extra,
+            attempts=e.attempts,
+            tokens_in=None,
+            tokens_out=None,
+        )
+    t0 = clock()
+    doc = _assemble(alert_event, evidence, registry, model, chat.text)
+    extra = clock() - t0
+    return RunResult(
+        case_id=alert_event["id"],
+        model=model,
+        recommendation=doc,
+        latency_s=chat.latency_s + extra,
+        attempts=chat.attempts,
+        tokens_in=chat.tokens_in,
+        tokens_out=chat.tokens_out,
+    )
 
 
 def run_case(
@@ -122,34 +166,19 @@ def run_case(
     response_format: ResponseFormat,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
-    messages = build_messages(case, prompt_text, no_think)
-    try:
-        chat = client.chat(messages, response_format_payload(response_format))
-    except LLMError as e:
-        t0 = clock()
-        doc = _failed(case, model, e.kind)
-        extra = clock() - t0
-        return RunResult(
-            case_id=case.case_id,
-            model=model,
-            recommendation=doc,
-            latency_s=e.latency_s + extra,
-            attempts=e.attempts,
-            tokens_in=None,
-            tokens_out=None,
-        )
-    t0 = clock()
-    doc = _assemble(case, registry, model, chat.text)
-    extra = clock() - t0
-    return RunResult(
-        case_id=case.case_id,
+    """Replay: o `case_id` do caso (ex.: `latency-05`) substitui o id do evento."""
+    res = triage(
+        case.alert_event,
+        case.evidence,
+        client,
+        registry,
+        prompt_text,
         model=model,
-        recommendation=doc,
-        latency_s=chat.latency_s + extra,
-        attempts=chat.attempts,
-        tokens_in=chat.tokens_in,
-        tokens_out=chat.tokens_out,
+        no_think=no_think,
+        response_format=response_format,
+        clock=clock,
     )
+    return res.model_copy(update={"case_id": case.case_id})
 
 
 def _load_done[T: BaseModel](path: Path, model: type[T]) -> list[T]:

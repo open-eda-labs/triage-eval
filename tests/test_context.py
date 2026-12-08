@@ -29,7 +29,7 @@ def test_cases_count() -> None:
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.case_id)
 def test_messages_clean(case: Case) -> None:
-    msgs = build_messages(case, PROMPT, no_think=False)
+    msgs = build_messages(case.alert_event, case.evidence, PROMPT, no_think=False)
     text = json.dumps(msgs, ensure_ascii=False)
     for bad in (*CANARIES, *CANARY_CORES, '"raw"', "dataref", "rule_name", "traceparent"):
         assert bad not in text
@@ -40,8 +40,13 @@ def test_messages_clean(case: Case) -> None:
 
 
 def test_no_think() -> None:
-    assert build_messages(CASES[0], PROMPT, True)[1]["content"].endswith("/no_think")
-    assert "/no_think" not in build_messages(CASES[0], PROMPT, False)[1]["content"]
+    assert build_messages(CASES[0].alert_event, CASES[0].evidence, PROMPT, True)[1][
+        "content"
+    ].endswith("/no_think")
+    assert (
+        "/no_think"
+        not in build_messages(CASES[0].alert_event, CASES[0].evidence, PROMPT, False)[1]["content"]
+    )
 
 
 def test_schema_accepts_example_and_rejects_extra() -> None:
@@ -59,6 +64,6 @@ def test_user_message_is_sorted_and_keeps_accents() -> None:
     case = CASES[0]
     data = {**case.alert_event["data"], "mensagem": "ação"}
     case = case.model_copy(update={"alert_event": {**case.alert_event, "data": data}})
-    user = build_messages(case, PROMPT, False)[1]["content"]
+    user = build_messages(case.alert_event, case.evidence, PROMPT, False)[1]["content"]
     assert "ação" in user
     assert user == json.dumps(json.loads(user), ensure_ascii=False, sort_keys=True)
