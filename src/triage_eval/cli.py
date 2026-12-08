@@ -5,6 +5,7 @@ from typing import Annotated
 
 import typer
 
+from triage_eval.canary import scan_run
 from triage_eval.context import PROMPT_VERSION, load_prompt
 from triage_eval.gen import generate
 from triage_eval.jsonl import read_jsonl, write_jsonl
@@ -77,3 +78,16 @@ def run(
             response_format=response_format,
             set_version=set_dir.name,
         )
+    if scan_run(out):
+        raise typer.Exit(3)
+
+
+@app.command()
+def canary(
+    run_dir: Annotated[Path, typer.Option("--run", help="Diretório da rodada (runs/<run-id>).")],
+) -> None:
+    """Varre a rodada atrás de canários; sai com 3 se achar algum (nunca imprime o valor)."""
+    findings = scan_run(run_dir)
+    for f in findings:
+        typer.echo(f"{f.path}:{f.line} {f.canary}")
+    raise typer.Exit(3 if findings else 0)

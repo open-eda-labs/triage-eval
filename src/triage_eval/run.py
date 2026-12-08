@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
+from triage_eval.canary import scan_run
 from triage_eval.context import PROMPT_VERSION, build_messages, model_output_schema
 from triage_eval.contract import validate_recommendation
 from triage_eval.jsonl import append_jsonl
@@ -217,4 +218,8 @@ def run_set(
         append_jsonl(results_path, res)
         done.append(res)
         seen.add(case.case_id)
+    n = len(scan_run(out_dir))
+    (out_dir / "canary.json").write_text(
+        json.dumps({"findings": n}, sort_keys=True) + "\n", encoding="utf-8"
+    )
     return done
