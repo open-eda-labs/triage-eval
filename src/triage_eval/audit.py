@@ -167,15 +167,20 @@ def _records(path: Path) -> Iterator[tuple[int, list[str]]]:
     raise ValueError(f"cabeçalho não encontrado em {path} (esperado: {','.join(COLUMNS)})")
 
 
+def data_records(csv_path: Path) -> Iterator[tuple[int, list[str]]]:
+    """Registros depois do cabeçalho; o primeiro registro do arquivo tem de ser o cabeçalho."""
+    rows = _records(csv_path)
+    line, head = next(rows)  # _records entrega o primeiro registro do arquivo, não o cabeçalho
+    if tuple(head) != COLUMNS:
+        raise ValueError(f"linha {line}: cabeçalho inesperado")
+    yield from rows
+
+
 def _data_rows(
     csv_path: Path, key: dict[str, dict[str, str]]
 ) -> Iterator[tuple[int, dict[str, str]]]:
     """Linhas de dados do CSV, já conferidas contra o cabeçalho e a chave."""
-    rows = _records(csv_path)
-    line, head = next(rows)  # _records sempre entrega o cabeçalho primeiro
-    if tuple(head) != COLUMNS:
-        raise ValueError(f"linha {line}: cabeçalho inesperado")
-    for line, row in rows:
+    for line, row in data_records(csv_path):
         try:
             rec = dict(zip(COLUMNS, row, strict=True))
         except ValueError:

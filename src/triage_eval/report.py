@@ -12,7 +12,7 @@ from typing import Literal, Self
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from triage_eval.audit import NO_VALUE, Agreement, _parse, _records
+from triage_eval.audit import NO_VALUE, Agreement, _parse, data_records
 from triage_eval.canary import scan_run
 from triage_eval.jsonl import read_jsonl
 from triage_eval.models import Case, RunResult, Truth, Verdict
@@ -171,7 +171,7 @@ def _audit_problem(review: tuple[Path, Path], expected: set[Path]) -> str:
     """Vazio se a chave e as linhas auditadas cobrem exatamente as rodadas do relatório."""
     csv_path, key_path = review
     key = _key(key_path)
-    ids = {row[0] for _, row in _records(csv_path)}  # o cabeçalho não está na chave
+    ids = {row[0] for _, row in data_records(csv_path)}
     try:
         named = {Path(k["run"]).resolve() for k in key.values()}
         audited = {Path(key[i]["run"]).resolve() for i in ids if i in key}
@@ -225,8 +225,8 @@ def _labels(
     csv_path, key_path = review
     key = _key(key_path)
     out: Labels = {}
-    for line, row in _records(csv_path):
-        k = key.get(row[0])  # o cabeçalho não está na chave: cai no continue
+    for line, row in data_records(csv_path):
+        k = key.get(row[0])
         if k is None:
             continue
         k_run, cid = _key_target(k, row[0])

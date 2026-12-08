@@ -150,6 +150,14 @@ def test_go_with_useful_at_boundary(tmp_path: Path) -> None:
     assert rep.overall == GO
 
 
+def test_n_just_below_n_min_is_not_go(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "a", EVID[:9], useful=9)
+    rep = compute(run, None, SET, GOOD, small_gates(tmp_path, 10))
+    r, _ = row(rep)
+    assert (r.n, r.n_insufficient, r.verdict) == (9, True, REPEAT)
+    assert rep.overall == REPEAT
+
+
 @pytest.mark.parametrize(("useful", "expected"), [(3, REPEAT), (2, NO_GO)])
 def test_useful_between_and_below(tmp_path: Path, useful: int, expected: str) -> None:
     run = make_run(tmp_path / "a", EVID[:10], useful=useful)
@@ -585,3 +593,14 @@ def test_cli_report_error_goes_to_stderr_and_parent_may_exist(tmp_path: Path) ->
     assert res.exit_code == 2
     assert "arquivo ausente" in res.stderr
     assert res.stdout == ""
+
+
+def test_labels_csv_must_start_with_the_header(tmp_path: Path) -> None:
+    ids = EVID[:10]
+    run = make_run(tmp_path / "a", ids, useful=0)
+    cp, kp = write_review(tmp_path, run, ids, "s", "s")
+    lines = cp.read_text(encoding="utf-8").splitlines()
+    # planilha reordenada: um registro de dados antes do cabeçalho
+    cp.write_text("\n".join([lines[1], lines[0], *lines[2:]]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="cabeçalho inesperado"):
+        compute(run, None, SET, BAD, small_gates(tmp_path), labels=(cp, kp))

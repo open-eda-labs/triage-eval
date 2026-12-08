@@ -415,3 +415,36 @@ def test_run_set_creates_nested_out_dir_and_meta_is_sorted(tmp_path: Path) -> No
 def test_malformed_hypotheses_are_output_invalid(hyps: object) -> None:
     r = run(client(ok(good(hypotheses=hyps))))
     assert r.recommendation["failure_reason"] == "output_invalid"
+
+
+def test_load_done_does_not_open_for_writing_when_nothing_to_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from triage_eval.run import _load_done
+
+    with client(ok(good())) as c:
+        run_set(CASES[:2], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    modes: list[str] = []
+    real = Path.open
+
+    def spy(self: Path, mode: str = "r", *a: object, **k: object) -> object:
+        modes.append(mode)
+        return real(self, mode, *a, **k)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(Path, "open", spy)
+    assert len(_load_done(tmp_path / "results.jsonl", RunResult)) == 2
+    assert "r+b" not in modes
+
+
+def test_load_done_only_adds_the_one_missing_newline(tmp_path: Path) -> None:
+    from triage_eval.run import _load_done
+
+    with client(ok(good())) as c:
+        run_set(CASES[:3], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+    path = tmp_path / "results.jsonl"
+    complete = path.read_bytes()
+    path.write_bytes(complete.rstrip(b"\n"))
+    assert len(_load_done(path, RunResult)) == 3
+    assert path.read_bytes() == complete
+    assert len(_load_done(path, RunResult)) == 3
+    assert path.read_bytes() == complete

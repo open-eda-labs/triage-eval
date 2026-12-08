@@ -176,9 +176,9 @@ def _load_done[T: BaseModel](path: Path, model: type[T]) -> list[T]:
         if not raw.endswith(b"\n"):  # última linha válida sem quebra: completa antes de anexar
             with path.open("ab") as f:
                 f.write(b"\n")
-            good_end = pos + 1
-    with path.open("r+b") as f:  # corta a cauda truncada; sem cauda é no-op
-        f.truncate(good_end)
+    if good_end < len(data):  # só abre para escrita se há cauda truncada a cortar
+        with path.open("r+b") as f:
+            f.truncate(good_end)
     return done
 
 
