@@ -203,6 +203,104 @@ SIGNALS: dict[AlertType, dict[str, list[tuple[str, str]]]] = {
 }
 
 
+# Distrator por causa certa: (consulta, texto) de um sinal plausível de outra causa,
+# refutado pelos sinais decisivos da certa (fraco, antigo ou estável).
+DISTRACTORS: dict[AlertType, dict[str, tuple[str, str]]] = {
+    "latency": {
+        "slow_dependency": (
+            "jvm-gc-pause-ratio",
+            "pausas de GC em {y}% do tempo, igual à semana passada",
+        ),
+        "db_slow_query": (
+            "http-request-rate",
+            "taxa {y}% acima da média, dentro da variação diária",
+        ),
+        "gc_pressure": ("recent-deploys", "versão 1.{y}.0 publicada há 2 dias, p95 estável depois"),
+        "recent_deploy": (
+            "slow-query-stats",
+            "consulta em orders 20% mais lenta há 3 dias, sem piora agora",
+        ),
+        "traffic_spike": (
+            "slow-query-stats",
+            "consulta em orders 10% acima do normal, estável há 3 dias",
+        ),
+    },
+    "error_rate": {
+        "recent_deploy": (
+            "dependency-error-logs",
+            "{y} timeouts no serviço de estoque, presentes há 2 dias",
+        ),
+        "dependency_errors": (
+            "config-changes",
+            "propriedade log.level alterada há 3 dias, sem relação com os erros",
+        ),
+        "config_error": (
+            "recent-deploys",
+            "versão 2.{y}.1 publicada há 6 horas, 5xx estável por 5 horas depois",
+        ),
+        "resource_exhaustion": (
+            "dependency-error-logs",
+            "{y} timeouts isolados no serviço de estoque",
+        ),
+    },
+    "pool_saturation": {
+        "connection_leak": (
+            "http-request-rate",
+            "taxa {y}% acima da média, dentro da variação diária",
+        ),
+        "slow_queries": (
+            "open-connections-by-client",
+            "{y} conexões ociosas, todas fechadas em menos de 1 minuto",
+        ),
+        "traffic_spike": (
+            "hikari-pending-threads",
+            "{y} threads aguardando conexão, liberadas em menos de 1 s",
+        ),
+        "pool_undersized": (
+            "slow-query-stats",
+            "consulta em invoices 15% mais lenta que o normal desde 3 dias antes",
+        ),
+    },
+    "dependency_down": {
+        "dependency_outage": (
+            "auth-failure-logs",
+            "{y} respostas 401 isoladas, anteriores à queda",
+        ),
+        "network_policy": (
+            "dependency-probe-success",
+            "uma sonda de {y} falhou, as demais em 100% de sucesso",
+        ),
+        "credential_expired": (
+            "recent-deploys",
+            "política de rede alterada há 2 dias, tráfego normal depois",
+        ),
+        "dns_failure": ("auth-failure-logs", "{y} respostas 401 isoladas em 10 minutos"),
+    },
+    "metric_drift": {
+        "benign_variation": (
+            "metric-registration-logs",
+            "métrica registrada com rótulo novo há 20 dias, sem mudança desde então",
+        ),
+        "instrumentation_change": (
+            "upstream-request-rate",
+            "taxa de upstream {y}% acima da média, dentro da variação diária",
+        ),
+        "upstream_traffic_change": (
+            "recent-deploys",
+            "deploy há 3 dias atualizou a biblioteca de métricas, desvio só apareceu depois",
+        ),
+    },
+}
+# Consulta da própria métrica do alerta: nunca recebe leitura "normal" (contradiria o alerta).
+ALERT_QID: dict[AlertType, str] = {
+    "latency": "http-server-p95-latency",
+    "error_rate": "http-5xx-ratio",
+    "pool_saturation": "hikari-active-connections",
+    "dependency_down": "dependency-probe-success",
+    "metric_drift": "metric-baseline-comparison",
+}
+
+
 def _fill(rng: random.Random, template: str) -> str:
     return template.format(x=rng.randint(20, 95), y=rng.randint(2, 9), hi=rng.randint(90, 99))
 
@@ -223,16 +321,18 @@ def _evidence(
     picked: dict[str, str] = {}  # query_id -> template
     if kind == "insufficient":
         for _, qid in rng.sample(registry.queries_for(rule_id), 3):
-            picked[qid] = rng.choice([NORMAL[qid], EMPTY])
+            picked[qid] = EMPTY if qid == ALERT_QID[atype] else rng.choice([NORMAL[qid], EMPTY])
     else:
         picked.update(sigs[cause][:3])
         if kind == "distractor":
-            # Sinal forte de outra causa, em consulta que a causa certa não usa.
-            others = [c for c in sigs if c != cause and sigs[c][0][0] not in picked]
-            wrong = rng.choice(others)
-            picked[sigs[wrong][0][0]] = sigs[wrong][0][1]
+            qid, text = DISTRACTORS[atype][cause]
+            picked[qid] = text
         if len(picked) < 3:
-            free = [q for _, q in registry.queries_for(rule_id) if q not in picked]
+            free = [
+                q
+                for _, q in registry.queries_for(rule_id)
+                if q not in picked and q != ALERT_QID[atype]
+            ]
             picked[rng.choice(free)] = ""
     out: list[Evidence] = []
     for collector, qid in registry.queries_for(rule_id):

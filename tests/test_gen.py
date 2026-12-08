@@ -4,7 +4,7 @@ from pathlib import Path
 
 from triage_eval.canary import CANARIES
 from triage_eval.contract import recommendation_schema, validate_alert_event
-from triage_eval.gen import RULE_BY_TYPE, generate
+from triage_eval.gen import ALERT_QID, DISTRACTORS, RULE_BY_TYPE, SIGNALS, generate
 from triage_eval.jsonl import write_jsonl
 from triage_eval.models import CAUSE_CATEGORIES, Case, Truth
 from triage_eval.queries import QueryRegistry
@@ -111,3 +111,25 @@ def test_frozen_set_matches_generator(tmp_path: Path) -> None:
     write_jsonl(tmp_path / "truth.jsonl", truths)
     for name in ("cases.jsonl", "truth.jsonl"):
         assert (tmp_path / name).read_bytes() == (frozen / name).read_bytes()
+
+
+def test_distractor_keeps_decisive_right_cause_evidence() -> None:
+    cases, truths = _gen()
+    for c, t in zip(cases, truths, strict=True):
+        if c.raw["kind"] != "distractor":
+            continue
+        cited = {e.query_id for e in c.evidence}
+        decisive = {q for q, _ in SIGNALS[c.alert_type][t.cause_category][:3]}
+        wrong_qid = DISTRACTORS[c.alert_type][t.cause_category][0]
+        assert decisive <= cited
+        assert wrong_qid in cited
+        assert wrong_qid not in decisive
+
+
+def test_insufficient_never_reads_normal_on_alert_metric() -> None:
+    cases, _ = _gen()
+    for c in cases:
+        if c.raw["kind"] == "insufficient":
+            for e in c.evidence:
+                if e.query_id == ALERT_QID[c.alert_type]:
+                    assert e.value == "sem resultados no intervalo"
