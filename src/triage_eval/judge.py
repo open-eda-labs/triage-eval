@@ -1,5 +1,6 @@
 """Juiz LLM: classifica as hipóteses e rotula `useful`; o resto das métricas sai do código."""
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -116,11 +117,30 @@ def judge_run(
     run_dir: Path, set_dir: Path, client: Client, rubric: str, judge_model: str
 ) -> list[Verdict]:
     refuse_replay_set(run_dir)
+    results_path = run_dir / "results.jsonl"
+    if not results_path.exists():
+        raise ValueError(f"results.jsonl inexistente em {run_dir}")
     cases = {c.case_id: c for c in read_jsonl(set_dir / "cases.jsonl", Case)}
     truths = {t.case_id: t for t in read_jsonl(set_dir / "truth.jsonl", Truth)}
-    results = read_jsonl(run_dir / "results.jsonl", RunResult)
+    results = read_jsonl(results_path, RunResult)
+    for r in results:
+        if r.case_id not in cases or r.case_id not in truths:
+            raise ValueError(f"case_id {r.case_id} da rodada não existe no conjunto {set_dir}")
+    meta = {
+        "judge_model": judge_model,
+        "rubric_sha256": hashlib.sha256(rubric.encode()).hexdigest(),
+    }
+    meta_path = run_dir / "judge-meta.json"
+    if meta_path.exists() and json.loads(meta_path.read_text(encoding="utf-8")) != meta:
+        raise ValueError("retomada incompatível: juiz ou rubrica diferem da rodada existente")
     path = run_dir / "verdicts.jsonl"
     verdicts = _load_done(path, Verdict)
+    in_results = {r.case_id for r in results}
+    stray = sorted({v.case_id for v in verdicts} - in_results)
+    if stray:
+        raise ValueError(f"verdicts.jsonl tem case_id fora de results.jsonl: {', '.join(stray)}")
+    if not meta_path.exists():
+        meta_path.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
     seen = {v.case_id for v in verdicts}
     for res in results:
         if res.case_id in seen:

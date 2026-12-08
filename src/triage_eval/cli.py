@@ -109,6 +109,10 @@ def judge(
     """Julga results.jsonl e grava verdicts.jsonl, retry-cases.txt e judge-requests.jsonl."""
     endpoint = Endpoint.from_env(base_url, model)
     with Client(endpoint, request_log=run_dir / "judge-requests.jsonl") as client:
-        judge_run(run_dir, set_dir, client, load_prompt(rubric), model)
+        try:
+            judge_run(run_dir, set_dir, client, load_prompt(rubric), model)
+        except ValueError as e:
+            typer.echo(str(e), err=True)
+            raise typer.Exit(2) from None
     if scan_run(run_dir):
         raise typer.Exit(3)

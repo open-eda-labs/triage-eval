@@ -184,7 +184,7 @@
 
 **Interfaces:**
 - Consumes: Tasks 3, 5, 8.
-- Produces: `judge_case(case: Case, truth: Truth, result: RunResult, client: Client, rubric: str) -> Verdict`; `judge_run(run_dir: Path, set_dir: Path, client: Client) -> list[Verdict]` grava `runs/<run-id>/verdicts.jsonl` e `retry-cases.txt` (um `case_id` por linha: `failed` ou `useful` falso) e roda `scan_run` no fim. CLI `triage-eval judge --run runs/<run-id> --set eval/replay-set/v1 --base-url ... --model mistralai/mistral-large-4-1t-a52b`.
+- Produces: `judge_case(case: Case, truth: Truth, result: RunResult, client: Client, rubric: str, judge_model: str) -> Verdict`; `judge_run(run_dir: Path, set_dir: Path, client: Client, rubric: str, judge_model: str) -> list[Verdict]` grava `runs/<run-id>/verdicts.jsonl` e `retry-cases.txt` (um `case_id` por linha: `failed` ou `useful` falso) e roda `scan_run` no fim. CLI `triage-eval judge --run runs/<run-id> --set eval/replay-set/v1 --base-url ... --model mistralai/mistral-large-4-1t-a52b [--rubric prompts/judge.v1.md]`.
 - Pedido ao juiz: `alert_type`, categorias do tipo, `data` (menos `rule_name`), evidência, gabarito (`cause_category`, `cause`, `acceptable_actions`, `expected_not_enough_evidence`) e só `hypotheses`, `not_enough_evidence` e `suggested_action` do `recommendation`. Nunca `raw`, `versions` nem `RunResult.model`.
 - Resposta do juiz: `{"hypothesis_categories": [...], "useful": bool, "rationale": str}` (`rationale` até 200 caracteres).
 - Calculado no código: `cause_in_top3 = truth.cause_category in hypothesis_categories` quando `expected_not_enough_evidence` é falso, senão `None`; `wrong_high_confidence` = existe hipótese `high` cuja categoria difere do gabarito; `status: failed` gera `Verdict(useful=False, ...)` sem chamar o juiz.

@@ -3,6 +3,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx
+import pytest
 from typer.testing import CliRunner
 
 from triage_eval.canary import CANARIES
@@ -226,3 +227,62 @@ def test_cli_judge_exits_3_on_canary(tmp_path: Path) -> None:
     )
     # Sem servidor: todos os casos não falhos viram judge_error, mas o canário força a saída 3.
     assert res.exit_code == 3
+
+
+def test_rubric_no_evidence_rule() -> None:
+    assert "expected_not_enough_evidence` é verdadeiro: útil somente se" in RUBRIC
+    assert "não vale" in RUBRIC
+
+
+def test_wrong_set_clear_error_no_http(tmp_path: Path) -> None:
+    run = setup_run(tmp_path, list(CASES)[:1])
+    other = tmp_path / "set"
+    other.mkdir()
+    (other / "cases.jsonl").write_text("")
+    (other / "truth.jsonl").write_text("")
+    h, calls = seq(answer(["other"]))
+    with pytest.raises(ValueError, match=next(iter(CASES))):
+        judge_run(run, other, mk(h), RUBRIC, "j")
+    with pytest.raises(ValueError, match=r"results\.jsonl"):
+        judge_run(tmp_path, SET, mk(h), RUBRIC, "j")
+    assert not calls
+    res = CliRunner().invoke(
+        app,
+        [
+            "judge",
+            "--run",
+            str(run),
+            "--set",
+            str(other),
+            "--base-url",
+            "http://127.0.0.1:1/v1",
+            "--model",
+            "j",
+        ],
+    )
+    assert res.exit_code == 2
+
+
+def test_resume_guards(tmp_path: Path) -> None:
+    ids = list(CASES)[:2]
+    run = setup_run(tmp_path, ids)
+    h, _ = seq(answer(["other"]))
+    judge_run(run, SET, mk(h), RUBRIC, "j")
+    meta = (run / "judge-meta.json").read_text()
+    with pytest.raises(ValueError, match="juiz ou rubrica"):
+        judge_run(run, SET, mk(h), RUBRIC, "outro")
+    assert (run / "judge-meta.json").read_text() == meta
+    append_jsonl(
+        run / "verdicts.jsonl",
+        Verdict(
+            case_id="fantasma",
+            judge_model="j",
+            hypothesis_categories=[],
+            useful=False,
+            cause_in_top3=None,
+            wrong_high_confidence=False,
+            rationale="x",
+        ),
+    )
+    with pytest.raises(ValueError, match="fantasma"):
+        judge_run(run, SET, mk(h), RUBRIC, "j")
