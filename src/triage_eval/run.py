@@ -58,7 +58,8 @@ def _base(ev: dict[str, Any], model: str) -> dict[str, Any]:
     }
 
 
-def _failed(ev: dict[str, Any], model: str, reason: str) -> dict[str, Any]:
+def failed(ev: dict[str, Any], model: str, reason: str) -> dict[str, Any]:
+    """Recommendation `failed` com o motivo dado; público para os passos do Argo (ADR-0013)."""
     return {
         **_base(ev, model),
         "status": "failed",
@@ -103,12 +104,12 @@ def _assemble(
     try:
         part = _parse_model_json(text)
     except (ValueError, RecursionError):  # saída do modelo não é confiável
-        return _failed(ev, model, "output_invalid")
+        return failed(ev, model, "output_invalid")
     if not _part_ok(part, evidence, registry):
-        return _failed(ev, model, "output_invalid")
+        return failed(ev, model, "output_invalid")
     doc = {**_base(ev, model), "status": "recommended", **part}
     if validate_recommendation(doc):
-        return _failed(ev, model, "output_invalid")
+        return failed(ev, model, "output_invalid")
     return doc
 
 
@@ -130,7 +131,7 @@ def triage(
         chat = client.chat(messages, response_format_payload(response_format))
     except LLMError as e:
         t0 = clock()
-        doc = _failed(alert_event, model, e.kind)
+        doc = failed(alert_event, model, e.kind)
         extra = clock() - t0
         return RunResult(
             case_id=alert_event["id"],

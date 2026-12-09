@@ -4,7 +4,7 @@ from triage_eval.context import PROMPT_VERSION, load_default_prompt, load_prompt
 from triage_eval.llm import Client, Endpoint
 from triage_eval.models import Evidence, RunResult
 from triage_eval.queries import QueryRegistry
-from triage_eval.run import ResponseFormat, triage
+from triage_eval.run import ResponseFormat, failed, triage
 
 __all__ = [
     "PROMPT_VERSION",
@@ -14,6 +14,7 @@ __all__ = [
     "QueryRegistry",
     "ResponseFormat",
     "RunResult",
+    "failed",
     "load_default_prompt",
     "load_prompt",
     "triage",

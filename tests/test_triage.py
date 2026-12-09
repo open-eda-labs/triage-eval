@@ -91,3 +91,9 @@ def test_public_exports() -> None:
         "load_prompt",
         "PROMPT_VERSION",
     } <= set(triage_eval.__all__)
+
+
+def test_failed_is_a_valid_recommendation() -> None:
+    doc = triage_eval.failed(CASE.alert_event, "m", "collector_error")
+    assert validate_recommendation(doc) == []
+    assert (doc["status"], doc["failure_reason"]) == ("failed", "collector_error")
