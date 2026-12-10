@@ -2,7 +2,6 @@
 
 import copy
 import json
-import re
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -54,41 +53,25 @@ def model_output_schema() -> dict[str, Any]:
     }
 
 
-_LOOKAROUND = ("(?=", "(?!", "(?<=", "(?<!")
-# Átomo de regex: escape, classe `[...]` inteira (com `]` literal logo no início) ou um caractere.
-_ATOM = re.compile(r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|.", re.DOTALL)
-
-
-def drop_lookaround(pattern: str) -> str:
-    """Remove grupos look-around inteiros, aninhados ou não; o resto do padrão fica igual."""
-    out, depth = [], 0
-    for m in _ATOM.finditer(pattern):
-        if depth == 0 and pattern.startswith(_LOOKAROUND, m.start()):
-            depth = 1
-        elif depth:
-            depth += {"(": 1, ")": -1}.get(m.group(), 0)
-        else:
-            out.append(m.group())
-    return "".join(out)
-
-
-def strip_lookaround(node: Any) -> Any:
-    """Cópia do schema com `drop_lookaround` em cada palavra-chave `pattern`."""
+def strip_patterns(node: Any) -> Any:
+    """Cópia do schema sem a palavra-chave `pattern`; um campo chamado `pattern` fica."""
     if isinstance(node, dict):
         return {
-            k: drop_lookaround(v) if k == "pattern" and isinstance(v, str) else strip_lookaround(v)
+            k: strip_patterns(v)
             for k, v in node.items()
+            if not (k == "pattern" and isinstance(v, str))
         }
     if isinstance(node, list):
-        return [strip_lookaround(x) for x in node]
+        return [strip_patterns(x) for x in node]
     return node
 
 
 def generation_schema() -> dict[str, Any]:
-    """`model_output_schema` sem look-around, para o `response_format`.
+    """`model_output_schema` sem `pattern`, para o `response_format`.
 
-    llguidance (NIM) recusa look-around e xgrammar (vLLM) o ignora; o schema completo
-    continua valendo na validação depois da resposta.
+    O llguidance (NIM) recusa look-around; o llama.cpp (Ollama) troca os padrões do contrato
+    por qualquer string e, sem o look-around, põe a classe do padrão crua dentro da string JSON.
+    As regex do contrato valem na validação depois da resposta.
     """
-    schema: dict[str, Any] = strip_lookaround(model_output_schema())
+    schema: dict[str, Any] = strip_patterns(model_output_schema())
     return schema

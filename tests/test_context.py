@@ -9,11 +9,10 @@ from triage_eval.canary import CANARIES, CANARY_CORES
 from triage_eval.context import (
     PROMPT_VERSION,
     build_messages,
-    drop_lookaround,
     generation_schema,
     load_prompt,
     model_output_schema,
-    strip_lookaround,
+    strip_patterns,
 )
 from triage_eval.jsonl import read_jsonl
 from triage_eval.models import Case
@@ -68,40 +67,23 @@ def test_schema_accepts_example_and_rejects_extra() -> None:
     assert list(v.iter_errors({**part, "hypotheses": [{**part["hypotheses"][0], "x": 1}]}))
 
 
-@pytest.mark.parametrize(
-    ("pattern", "expected"),
-    [
-        (r"^(?!.*\.\.)[A-Za-z0-9]+$(?!\n)", r"^[A-Za-z0-9]+$"),
-        (r"^(?![\s\S]*(//|[<>]|\]\())[^\r\n]+$", r"^[^\r\n]+$"),
-        (r"(?<=a)b(?<!c)(?=d)", "b"),
-        (r"^[(?!)]\(?!x$", r"^[(?!)]\(?!x$"),
-        (r"[a(?!b]c", r"[a(?!b]c"),
-        (r"[]a(?!]x", r"[]a(?!]x"),
-        (r"[^](?!]x", r"[^](?!]x"),
-        (r"(?![a)])x", "x"),
-        (r"(?!a(?!b)c)d", "d"),
-    ],
-)
-def test_drop_lookaround(pattern: str, expected: str) -> None:
-    assert drop_lookaround(pattern) == expected
-
-
-def test_strip_lookaround_touches_only_the_pattern_keyword() -> None:
+def test_strip_patterns_removes_only_the_pattern_keyword() -> None:
     schema = {
         "description": "x(?!y)",
         "properties": {"pattern": {"type": "string", "pattern": "^(?!a)b$"}},
-        "anyOf": [{"pattern": "(?=c)d"}],
+        "anyOf": [{"pattern": "^d$", "maxLength": 3}],
     }
-    assert strip_lookaround(schema) == {
+    assert strip_patterns(schema) == {
         "description": "x(?!y)",
-        "properties": {"pattern": {"type": "string", "pattern": "^b$"}},
-        "anyOf": [{"pattern": "d"}],
+        "properties": {"pattern": {"type": "string"}},
+        "anyOf": [{"maxLength": 3}],
     }
 
 
-def test_generation_schema_has_no_lookaround_and_accepts_the_example() -> None:
+def test_generation_schema_has_no_pattern_and_accepts_the_example() -> None:
     gen = generation_schema()
-    assert "(?" not in json.dumps(gen)
+    assert '"pattern":' not in json.dumps(gen)
+    assert gen == strip_patterns(model_output_schema())
     ex = next(e for e in EXAMPLES if e["name"] == "triage-hypotheses")["doc"]
     part = {k: ex[k] for k in MODEL_KEYS}
     v = Draft202012Validator(gen)

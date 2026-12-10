@@ -62,7 +62,7 @@ res.recommendation  # dict validado contra o contrato; falha vira status "failed
 
 O ensaio de 2026-12-08 achou três limites; os dois primeiros já têm correção (detalhes em `docs/rehearsal.md`):
 
-- `--response-format json_schema` dava HTTP 400 no NIM porque o schema do contrato usa look-around em `pattern`. Agora o `response_format` leva `generation_schema()`, o mesmo schema sem os grupos look-around, e o contrato inteiro continua valendo na validação da resposta. Funciona no NIM (llguidance) e no vLLM (xgrammar).
+- `--response-format json_schema` dava HTTP 400 no NIM porque o schema do contrato usa look-around em `pattern`. Agora o `response_format` leva `generation_schema()`, o mesmo schema sem nenhum `pattern`; as regex do contrato valem na validação da resposta. Conferido no NIM (llguidance), no xgrammar (vLLM) e no llama-server `b12973`, o do Ollama v0.40.21 (ver `docs/rehearsal.md`).
 - `--model` é o nome lógico gravado em `versions.model`, que não aceita `/`. Para ids do NIM use `--api-model`: `--model gemma-3-12b --api-model google/gemma-3-12b-it`.
 - `google/gemma-3-12b-it` consta na listagem, mas responde HTTP 404 para a conta do laboratório.
 
