@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -54,53 +55,32 @@ def model_output_schema() -> dict[str, Any]:
 
 
 _LOOKAROUND = ("(?=", "(?!", "(?<=", "(?<!")
-
-
-def _token_end(p: str, i: int) -> int:
-    """Fim do átomo em `i`: escape, classe `[...]` inteira ou um caractere."""
-    if p[i] == "\\":
-        return i + 2
-    if p[i] != "[":
-        return i + 1
-    j = i + 1
-    if p[j] == "^":
-        j += 1
-    if p[j] == "]":
-        j += 1
-    while p[j] != "]":
-        j += 2 if p[j] == "\\" else 1
-    return j + 1
+# Átomo de regex: escape, classe `[...]` inteira (com `]` literal logo no início) ou um caractere.
+_ATOM = re.compile(r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|.", re.DOTALL)
 
 
 def drop_lookaround(pattern: str) -> str:
     """Remove grupos look-around inteiros, aninhados ou não; o resto do padrão fica igual."""
-    out, i = [], 0
-    while i < len(pattern):
-        if not pattern.startswith(_LOOKAROUND, i):
-            j = _token_end(pattern, i)
-            out.append(pattern[i:j])
-            i = j
-            continue
-        depth = 0
-        while True:
-            if pattern[i] == "(":
-                depth += 1
-            elif pattern[i] == ")":
-                depth -= 1
-            i = _token_end(pattern, i)
-            if depth == 0:
-                break
+    out, depth = [], 0
+    for m in _ATOM.finditer(pattern):
+        if depth == 0 and pattern.startswith(_LOOKAROUND, m.start()):
+            depth = 1
+        elif depth:
+            depth += {"(": 1, ")": -1}.get(m.group(), 0)
+        else:
+            out.append(m.group())
     return "".join(out)
 
 
-def _strip_patterns(node: Any) -> Any:
+def strip_lookaround(node: Any) -> Any:
+    """Cópia do schema com `drop_lookaround` em cada palavra-chave `pattern`."""
     if isinstance(node, dict):
         return {
-            k: drop_lookaround(v) if k == "pattern" and isinstance(v, str) else _strip_patterns(v)
+            k: drop_lookaround(v) if k == "pattern" and isinstance(v, str) else strip_lookaround(v)
             for k, v in node.items()
         }
     if isinstance(node, list):
-        return [_strip_patterns(x) for x in node]
+        return [strip_lookaround(x) for x in node]
     return node
 
 
@@ -110,5 +90,5 @@ def generation_schema() -> dict[str, Any]:
     llguidance (NIM) recusa look-around e xgrammar (vLLM) o ignora; o schema completo
     continua valendo na validação depois da resposta.
     """
-    schema: dict[str, Any] = _strip_patterns(model_output_schema())
+    schema: dict[str, Any] = strip_lookaround(model_output_schema())
     return schema
