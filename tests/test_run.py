@@ -286,6 +286,24 @@ def test_resume_meta_mismatch_raises(tmp_path: Path) -> None:
                 run_set(CASES[:2], tmp_path, c, REG, PROMPT, **(_kw() | {k: v}))  # type: ignore[arg-type]
 
 
+def test_resume_with_other_timeout_is_recorded(tmp_path: Path) -> None:
+    with client(ok(good())) as c:
+        run_set(CASES[:1], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+        run_set(CASES[:2], tmp_path, c, REG, PROMPT, **_kw())  # type: ignore[arg-type]
+        assert "resumes" not in json.loads((tmp_path / "meta.json").read_text())
+        for t, n in ((600.0, 5), (600.0, 5), (900.0, 7), (900.0, 7)):
+            kw = _kw() | {"timeout_s": t, "max_attempts": n}
+            run_set(CASES[:3], tmp_path, c, REG, PROMPT, **kw)  # type: ignore[arg-type]
+    text = (tmp_path / "meta.json").read_text()
+    assert text == json.dumps(json.loads(text), sort_keys=True) + "\n"
+    meta = json.loads(text)
+    assert (meta["timeout_s"], meta["max_attempts"]) == (180.0, 3)
+    assert [(r["done"], r["timeout_s"], r["max_attempts"]) for r in meta["resumes"]] == [
+        (2, 600.0, 5),
+        (3, 900.0, 7),
+    ]
+
+
 def test_deeply_nested_reply_is_output_invalid() -> None:
     r = run(client(lambda _: reply("[" * 100000)))
     assert r.recommendation["failure_reason"] == "output_invalid"

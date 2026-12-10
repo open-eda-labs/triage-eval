@@ -299,6 +299,11 @@ def test_judge_meta_records_timeout_and_attempts_and_resume_may_change_them(
     meta = json.loads((run / "judge-meta.json").read_text())
     assert (meta["timeout_s"], meta["max_attempts"]) == (77.0, 5)
     judge_run(run, SET, mk(h), RUBRIC, "j", 10.0, 1)  # retomar com outro timeout é válido
+    meta = json.loads((run / "judge-meta.json").read_text())
+    assert (meta["timeout_s"], meta["max_attempts"]) == (77.0, 5)
+    assert [(r["done"], r["timeout_s"], r["max_attempts"]) for r in meta["resumes"]] == [
+        (1, 10.0, 1)
+    ]
 
 
 def test_run_from_other_set_version_refused(tmp_path: Path) -> None:

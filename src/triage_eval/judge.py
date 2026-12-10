@@ -9,7 +9,7 @@ from triage_eval.canary import refuse_replay_set, write_findings
 from triage_eval.jsonl import append_jsonl, read_jsonl
 from triage_eval.llm import Client, LLMError
 from triage_eval.models import CAUSE_CATEGORIES, Case, RunResult, Truth, Verdict
-from triage_eval.run import _load_done, _parse_model_json
+from triage_eval.run import _load_done, _note_resume, _parse_model_json
 
 JUDGE_KEYS = frozenset({"hypothesis_categories", "useful", "rationale"})
 MAX_RATIONALE = 200
@@ -177,6 +177,8 @@ def judge_run(
     if not meta_path.exists():
         meta |= {"timeout_s": timeout_s, "max_attempts": max_attempts}
         meta_path.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
+    else:
+        _note_resume(meta_path, timeout_s, max_attempts, len(verdicts))
     seen = {v.case_id for v in verdicts}
     for res in results:
         if res.case_id in seen:

@@ -182,6 +182,23 @@ def run_case(
     return res.model_copy(update={"case_id": case.case_id})
 
 
+def _note_resume(meta_path: Path, timeout_s: float, max_attempts: int, done: int) -> None:
+    """Retomada com outro timeout ou tentativas vai para `resumes`; o topo guarda o início."""
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    last = (meta.get("resumes") or [meta])[-1]
+    if (last.get("timeout_s"), last.get("max_attempts")) == (timeout_s, max_attempts):
+        return
+    meta.setdefault("resumes", []).append(
+        {
+            "date": date.today().isoformat(),
+            "done": done,
+            "timeout_s": timeout_s,
+            "max_attempts": max_attempts,
+        }
+    )
+    meta_path.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def _load_done[T: BaseModel](path: Path, model: type[T]) -> list[T]:
     """Lê um JSONL para retomar; descarta só a última linha se foi truncada."""
     if not path.exists():
@@ -243,7 +260,8 @@ def run_set(
         "date": date.today().isoformat(),
     }
     meta_path = out_dir / "meta.json"
-    if meta_path.exists():
+    resuming = meta_path.exists()
+    if resuming:
         old = json.loads(meta_path.read_text(encoding="utf-8"))
         for k in ("model", "prompt", "no_think", "response_format", "api_model", "set_version"):
             if old.get(k) != meta[k]:
@@ -251,6 +269,8 @@ def run_set(
     else:
         meta_path.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
     done = _load_done(results_path, RunResult)
+    if resuming:
+        _note_resume(meta_path, timeout_s, max_attempts, len(done))
     seen = {r.case_id for r in done}
     for case in cases:
         if case.case_id in seen:
