@@ -60,10 +60,10 @@ res.recommendation  # dict validado contra o contrato; falha vira status "failed
 
 ## O que o NIM aceita
 
-O ensaio de 2026-12-08 achou três limites (o segundo já tem `--api-model`) (detalhes em `docs/rehearsal.md`):
+O ensaio de 2026-12-08 achou três limites; os dois primeiros já têm correção (detalhes em `docs/rehearsal.md`):
 
-- `--response-format json_schema` dá HTTP 400 no NIM: o schema do contrato usa lookahead em `pattern`. Use `json_object`.
-- `--model` é o nome lógico gravado em `versions.model`, que não aceita `/`. Para ids do NIM use `--api-model`: `--model gemma-3-12b --api-model google/gemma-3-12b-it`. Para o NIM use também `--response-format json_object`.
+- `--response-format json_schema` dava HTTP 400 no NIM porque o schema do contrato usa look-around em `pattern`. Agora o `response_format` leva `generation_schema()`, o mesmo schema sem os grupos look-around, e o contrato inteiro continua valendo na validação da resposta. Funciona no NIM (llguidance) e no vLLM (xgrammar).
+- `--model` é o nome lógico gravado em `versions.model`, que não aceita `/`. Para ids do NIM use `--api-model`: `--model gemma-3-12b --api-model google/gemma-3-12b-it`.
 - `google/gemma-3-12b-it` consta na listagem, mas responde HTTP 404 para a conta do laboratório.
 
 ## É do Rafa

@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from triage_eval.cli import app
-from triage_eval.context import load_prompt
+from triage_eval.context import generation_schema, load_prompt
 from triage_eval.contract import recommendation_schema, validate_recommendation
 from triage_eval.jsonl import read_jsonl
 from triage_eval.llm import Client, Endpoint
@@ -201,6 +201,7 @@ def test_response_format_payload() -> None:
     assert p is not None
     assert p["json_schema"]["name"] == "triage"
     assert p["json_schema"]["strict"] is True
+    assert p["json_schema"]["schema"] == generation_schema()
 
 
 def invoke(tmp_path: Path, ids: str) -> tuple[int, str]:

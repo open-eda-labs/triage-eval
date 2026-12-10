@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from triage_eval.canary import refuse_replay_set, write_findings
-from triage_eval.context import PROMPT_VERSION, build_messages, model_output_schema
+from triage_eval.context import PROMPT_VERSION, build_messages, generation_schema
 from triage_eval.contract import validate_recommendation
 from triage_eval.jsonl import append_jsonl
 from triage_eval.llm import Client, LLMError
@@ -30,7 +30,7 @@ _FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*?)\n?```", re.DOTALL)
 
 def response_format_payload(fmt: ResponseFormat) -> dict[str, Any] | None:
     if fmt == "json_schema":
-        schema = model_output_schema()
+        schema = generation_schema()
         return {
             "type": "json_schema",
             "json_schema": {"name": "triage", "strict": True, "schema": schema},

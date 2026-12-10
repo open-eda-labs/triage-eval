@@ -6,7 +6,14 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from triage_eval.canary import CANARIES, CANARY_CORES
-from triage_eval.context import PROMPT_VERSION, build_messages, load_prompt, model_output_schema
+from triage_eval.context import (
+    PROMPT_VERSION,
+    build_messages,
+    drop_lookaround,
+    generation_schema,
+    load_prompt,
+    model_output_schema,
+)
 from triage_eval.jsonl import read_jsonl
 from triage_eval.models import Case
 
@@ -58,6 +65,29 @@ def test_schema_accepts_example_and_rejects_extra() -> None:
     assert not list(v.iter_errors(part))
     assert list(v.iter_errors({**part, "extra": 1}))
     assert list(v.iter_errors({**part, "hypotheses": [{**part["hypotheses"][0], "x": 1}]}))
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        (r"^(?!.*\.\.)[A-Za-z0-9]+$(?!\n)", r"^[A-Za-z0-9]+$"),
+        (r"^(?![\s\S]*(//|[<>]|\]\())[^\r\n]+$", r"^[^\r\n]+$"),
+        (r"(?<=a)b(?<!c)(?=d)", "b"),
+        (r"^[(?!)]\(?!x$", r"^[(?!)]\(?!x$"),
+    ],
+)
+def test_drop_lookaround(pattern: str, expected: str) -> None:
+    assert drop_lookaround(pattern) == expected
+
+
+def test_generation_schema_has_no_lookaround_and_accepts_the_example() -> None:
+    gen = generation_schema()
+    assert "(?" not in json.dumps(gen)
+    ex = next(e for e in EXAMPLES if e["name"] == "triage-hypotheses")["doc"]
+    part = {k: ex[k] for k in MODEL_KEYS}
+    v = Draft202012Validator(gen)
+    assert not list(v.iter_errors(part))
+    assert list(v.iter_errors({**part, "extra": 1}))
 
 
 def test_user_message_is_sorted_and_keeps_accents() -> None:
