@@ -1,0 +1,29 @@
+# Limiares do G-P1 (plano mestre). Cada métrica tem Go e No-Go; entre os dois, o veredicto é "repetir".
+# op: >=, >, <=, < (inclusivo ou exclusivo, explícito). Frações são comparadas de forma exata.
+n_min: 50 # casos julgados mínimos por linha; abaixo disso o relatório não pode dar Go
+judge_agreement_min: 0.80 # concordância do juiz com o Rafa, por coluna
+metrics:
+  useful: # fração de casos úteis
+    direction: higher_is_better
+    go: {op: ">=", value: 0.60}
+    no_go: {op: "<", value: 0.30}
+  cause_in_top3: # causa certa entre as 3 hipóteses (casos com evidência)
+    direction: higher_is_better
+    go: {op: ">=", value: 0.50}
+    no_go: {op: "<", value: 0.25}
+  wrong_high_confidence: # hipótese errada com confiança alta
+    direction: lower_is_better
+    go: {op: "<=", value: 0.05}
+    no_go: {op: ">", value: 0.15}
+  insufficient_data: # saídas com not_enough_evidence verdadeiro
+    direction: lower_is_better
+    go: {op: "<=", value: 0.30}
+    no_go: {op: ">", value: 0.60}
+  canaries: # achados de canário (contagem)
+    direction: lower_is_better
+    go: {op: "<=", value: 0}
+    no_go: {op: ">=", value: 1}
+  latency_median_s: # mediana de latência do modelo local, em segundos
+    direction: lower_is_better
+    go: {op: "<", value: 120}
+    no_go: {op: ">=", value: 120}
