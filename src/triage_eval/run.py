@@ -128,7 +128,11 @@ def triage(
     """Triagem de um evento: o código medido no replay é o que roda em produção (ADR-0013)."""
     messages = build_messages(alert_event, evidence, prompt_text, no_think)
     try:
-        chat = client.chat(messages, response_format_payload(response_format))
+        # O Ollama 0.40 ignora o /no_think do texto; só a opção do endpoint desliga o pensamento.
+        effort = "none" if no_think else None
+        chat = client.chat(
+            messages, response_format_payload(response_format), reasoning_effort=effort
+        )
     except LLMError as e:
         t0 = clock()
         doc = failed(alert_event, model, e.kind)

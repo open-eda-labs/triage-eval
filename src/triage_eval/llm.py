@@ -123,11 +123,17 @@ class Client:
         return self._parse(resp, attempts, self._clock() - start)
 
     def chat(
-        self, messages: list[dict[str, str]], response_format: dict[str, Any] | None
+        self,
+        messages: list[dict[str, str]],
+        response_format: dict[str, Any] | None,
+        *,
+        reasoning_effort: str | None = None,
     ) -> ChatResult:
         body: dict[str, Any] = {"model": self._ep.model, "messages": messages, "temperature": 0}
         if response_format is not None:
             body["response_format"] = response_format
+        if reasoning_effort is not None:
+            body["reasoning_effort"] = reasoning_effort
         headers = {"Content-Type": "application/json"}
         if self._ep.api_key is not None:
             headers["Authorization"] = f"Bearer {self._ep.api_key}"

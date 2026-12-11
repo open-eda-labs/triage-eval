@@ -50,7 +50,9 @@ def run(
         str | None, typer.Option(help="Id enviado à API (padrão: o mesmo de --model).")
     ] = None,
     cases: Annotated[Path | None, typer.Option(help="Arquivo com um case_id por linha.")] = None,
-    no_think: Annotated[bool, typer.Option(help="Acrescenta /no_think ao pedido.")] = False,
+    no_think: Annotated[
+        bool, typer.Option(help="Acrescenta /no_think ao pedido e manda reasoning_effort=none.")
+    ] = False,
     response_format: Annotated[
         ResponseFormat, typer.Option(help="Formato de resposta pedido ao modelo.")
     ] = "json_schema",
