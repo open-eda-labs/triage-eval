@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -66,11 +67,16 @@ def test_run_defaults_and_no_think_flag(tmp_path: Path, monkeypatch: pytest.Monk
     assert "/no_think" in bodies[-1]
 
 
+def _plain(text: str) -> str:
+    """Tira as cores ANSI: no GitHub Actions o Typer força o terminal do Rich."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
 @pytest.mark.parametrize("option", ["--timeout", "--max-attempts"])
 def test_run_and_judge_reject_zero_limits(tmp_path: Path, option: str) -> None:
     res = CliRunner().invoke(app, run_args(tmp_path / "r", option, "0"))
     assert res.exit_code == 2
-    assert f"Invalid value for '{option}'" in res.stderr
+    assert f"Invalid value for '{option}'" in _plain(res.stderr)
     res = CliRunner().invoke(
         app,
         [
@@ -79,7 +85,7 @@ def test_run_and_judge_reject_zero_limits(tmp_path: Path, option: str) -> None:
         ],
     )
     assert res.exit_code == 2
-    assert f"Invalid value for '{option}'" in res.stderr
+    assert f"Invalid value for '{option}'" in _plain(res.stderr)
 
 
 def test_errors_go_to_stderr(tmp_path: Path) -> None:
