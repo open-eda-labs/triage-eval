@@ -159,7 +159,8 @@ rules:
   - rule_id: pay-recon-violation
     symptom: money # as consultas e as causas vêm do pacote money; a ação sai sempre escalate
     queries: []
-# `$service` vira `data.service` do alerta (slug do contrato). Os nomes das métricas seguem o receptor
+# `$service` vira `data.service` do alerta (slug do contrato). No Prometheus, o service.name do OTel
+# vira o rótulo `job`; no Loki, `service_name`. Os nomes das métricas seguem o receptor
 # postgresql do Collector contrib, o prometheus-nats-exporter com -jsz e o gauge do pay-recon-job:
 # confira no /metrics antes de criar alerta (agentes.md, "O que falta na telemetria").
 packs:
@@ -197,7 +198,7 @@ packs:
       - collector: prometheus
         query_id: pg-client-p99-by-operation
         description: p99 das operações do serviço no banco, por operação
-        expr: 'histogram_quantile(0.99, sum by (le, db_operation_name) (rate(db_client_operation_duration_seconds_bucket{service_name="$service"}[5m])))'
+        expr: 'histogram_quantile(0.99, sum by (le, db_operation_name) (rate(db_client_operation_duration_seconds_bucket{job="$service"}[5m])))'
       - collector: prometheus
         query_id: pg-locks-by-mode
         description: Travas no banco por modo
