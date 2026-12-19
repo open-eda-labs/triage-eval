@@ -11,7 +11,7 @@ P1 (replay offline da triagem) está implementada: gerador do conjunto, runner, 
 - `src/triage_eval/`: pacote e CLI `triage-eval`.
 - `eval/replay-set/v1/`: `cases.jsonl`, `truth.jsonl` e `SEED`. Os canários D2/D3 vivem só em `raw`.
 - `prompts/`: `triage.v1.md` (triagem) e `judge.v1.md` (rubrica do juiz).
-- `queries.yaml` e `prompts/triage.v1.md`: links para os arquivos empacotados em `src/triage_eval/` (o pacote instalado por commit não vê a raiz). `queries.yaml` guarda as consultas fixas por regra. `runbooks/`: um por tipo. `gates/g-p1.yaml`: limiares.
+- `queries.yaml` e `prompts/triage.v1.md`: links para os arquivos empacotados em `src/triage_eval/` (o pacote instalado por commit não vê a raiz). `queries.yaml` guarda as consultas fixas e as causas do runbook por regra, e os pacotes por tecnologia (ver "Pacotes e runbook"). `runbooks/`: um por tipo, para leitura humana; as causas e ações valem as do `queries.yaml`. `gates/g-p1.yaml`: limiares.
 - `runs/<id>/`: rodadas (no `.gitignore`). `eval/blind-review.csv` e `.key.json`: auditoria cega de 15 casos; `eval/blind-review-all.csv` e `.key.json`: a variante `--all`.
 
 ## Como rodar
@@ -53,6 +53,16 @@ res.recommendation  # dict validado contra o contrato; falha vira status "failed
 ```
 
 `res.case_id` é `alert_event["id"]`. É o mesmo código que o `run` do replay executa (`run_case` chama `triage`).
+
+## Pacotes e runbook
+
+Passos 1 e 3 da ordem de [agentes.md](https://github.com/open-eda-labs/open-eda-labs.github.io/blob/main/docs/architecture/alvo/agentes.md) (ADR-0021, ainda proposta; aqui só a parte da triagem, sem mudar a D-29).
+
+- **Causas do runbook no prompt.** Cada regra do `queries.yaml` traz `causes` (id, texto e ações aceitas). `triage()` manda ao modelo as causas da regra e dos pacotes usados, no `system`, como texto confiável, e grava `versions.prompt: triage.v2` (v1 mais esse bloco). `runbook=False` volta ao `triage.v1`.
+- **Pacotes.** `packs` no `queries.yaml`: `money`, `postgresql` e `nats`, cada um com consultas (com `expr` para o coletor real) e causas. O `match` tem uma chave: `symptom` (casa com o `symptom` da regra) ou um atributo do OpenTelemetry (`db.system.name`, `messaging.system`). `registry.plan(rule_id, atributos)` devolve as consultas: regra, pacote do sintoma e pacotes dos atributos, até 12. O coletor descobre os atributos; o modelo não escolhe nada.
+- **Dinheiro.** Regra com `symptom: money` (hoje `pay-recon-violation`) sai sempre com ação `escalate`, imposta por código depois da resposta do modelo.
+- **Medição.** O `run` do replay fica sem runbook por padrão: o gabarito do `v1` saiu dos runbooks, e mandá-los seria dar a resposta. `--runbook` é para o replay `v2`, com casos dos defeitos plantados. Compare o mesmo modelo nos mesmos casos com e sem; pacote que não melhora sai.
+- **Métricas supostas.** Os nomes seguem o receptor `postgresql` do Collector contrib, o `prometheus-nats-exporter` com `-jsz` e o gauge `recon.violations` do `pay-recon-job`. Confira no `/metrics` antes de criar alerta. Idade do outbox e da reserva ainda não têm métrica.
 
 ## Variáveis de ambiente
 

@@ -60,6 +60,8 @@ def test_run_defaults_and_no_think_flag(tmp_path: Path, monkeypatch: pytest.Monk
     assert CliRunner().invoke(app, run_args(out, "--cases", str(f))).exit_code == 0  # retoma
     meta = json.loads((out / "meta.json").read_text())
     assert (meta["no_think"], meta["response_format"]) == (False, "json_schema")
+    assert meta["prompt"] == "triage.v1"  # replay v1 sem runbook por padrão: o gabarito saiu dele
+    assert "Causas do runbook" not in bodies[0]
     assert "/no_think" not in bodies[0]
     assert "reasoning_effort" not in json.loads(bodies[0])
     out2 = tmp_path / "r2"
@@ -67,6 +69,10 @@ def test_run_defaults_and_no_think_flag(tmp_path: Path, monkeypatch: pytest.Monk
     assert json.loads((out2 / "meta.json").read_text())["no_think"] is True
     assert "/no_think" in bodies[-1]
     assert json.loads(bodies[-1])["reasoning_effort"] == "none"
+    out3 = tmp_path / "r3"
+    assert CliRunner().invoke(app, run_args(out3, "--cases", str(f), "--runbook")).exit_code == 0
+    assert json.loads((out3 / "meta.json").read_text())["prompt"] == "triage.v2"
+    assert "Causas do runbook" in bodies[-1]
 
 
 def _plain(text: str) -> str:
