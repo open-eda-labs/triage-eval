@@ -66,6 +66,10 @@ def run(
     prompt: Annotated[Path, typer.Option(help="Arquivo do prompt.")] = Path(
         f"prompts/{PROMPT_VERSION}.md"
     ),
+    # deviation: padrão da biblioteca (runbook ligado), medição: o gabarito do v1 saiu dos runbooks
+    runbook: Annotated[
+        bool, typer.Option(help="Manda as causas do runbook ao modelo (só para o replay v2).")
+    ] = False,
 ) -> None:
     """Roda o modelo sobre o conjunto e grava results.jsonl, requests.jsonl e meta.json."""
     selected = read_jsonl(set_dir / "cases.jsonl", Case)
@@ -95,6 +99,7 @@ def run(
                 api_model=api_model,
                 timeout_s=timeout,
                 max_attempts=max_attempts,
+                runbook=runbook,
             )
     except ValueError as e:
         typer.echo(str(e), err=True)

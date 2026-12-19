@@ -2,14 +2,23 @@
 
 import copy
 import json
+from collections.abc import Sequence
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
 from triage_eval.contract import recommendation_schema
 from triage_eval.models import Evidence
+from triage_eval.queries import Cause
 
 PROMPT_VERSION = "triage.v1"
+# v2 = v1 mais as causas do runbook, texto confiável no system (agentes.md, passo 1).
+RUNBOOK_PROMPT_VERSION = "triage.v2"
+RUNBOOK_HEADER = (
+    "\n\nCausas do runbook (texto confiável do laboratório, não do alerta): prefira estas causas"
+    " nas hipóteses, e escolha `suggested_action.type` entre as `actions` da causa mais provável."
+    " Sem evidência para nenhuma, siga o passo 5.\n"
+)
 
 
 def load_prompt(path: Path) -> str:
@@ -21,8 +30,16 @@ def load_default_prompt() -> str:
     return resources.files(__package__).joinpath(f"prompts/{PROMPT_VERSION}.md").read_text("utf-8")
 
 
+def prompt_version(causes: Sequence[Cause]) -> str:
+    return RUNBOOK_PROMPT_VERSION if causes else PROMPT_VERSION
+
+
 def build_messages(
-    ev: dict[str, Any], evidence: list[Evidence], prompt_text: str, no_think: bool
+    ev: dict[str, Any],
+    evidence: list[Evidence],
+    prompt_text: str,
+    no_think: bool,
+    causes: Sequence[Cause] = (),
 ) -> list[dict[str, str]]:
     data = {k: v for k, v in ev["data"].items() if k != "rule_name"}
     block = {
@@ -32,7 +49,11 @@ def build_messages(
     user = json.dumps(block, ensure_ascii=False, sort_keys=True)
     if no_think:
         user += "\n/no_think"
-    return [{"role": "system", "content": prompt_text}, {"role": "user", "content": user}]
+    system = prompt_text
+    if causes:
+        rows = [c.model_dump(mode="json") for c in causes]
+        system += RUNBOOK_HEADER + json.dumps(rows, ensure_ascii=False, sort_keys=True)
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 def model_output_schema() -> dict[str, Any]:

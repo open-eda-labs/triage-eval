@@ -1,4 +1,4 @@
-# Consultas fixas por regra de alerta (collector + query_id + descrição).
+# Consultas fixas e causas do runbook por regra de alerta, e pacotes por tecnologia (agentes.md).
 rules:
   - rule_id: demo-latency-p95
     queries:
@@ -20,6 +20,22 @@ rules:
       - collector: db
         query_id: slow-query-stats
         description: Consultas mais lentas no banco
+    causes:
+      - id: slow_dependency
+        text: Chamada de saída lenta
+        actions: [investigate, escalate]
+      - id: db_slow_query
+        text: Consulta lenta no banco
+        actions: [review_pr, investigate]
+      - id: gc_pressure
+        text: Pausas de GC longas
+        actions: [scale_resource, restart_component]
+      - id: recent_deploy
+        text: Deploy recente
+        actions: [rollback_change]
+      - id: traffic_spike
+        text: Pico de tráfego
+        actions: [scale_resource]
   - rule_id: demo-error-rate-5xx
     queries:
       - collector: prometheus
@@ -40,6 +56,19 @@ rules:
       - collector: deploys
         query_id: config-changes
         description: Mudanças recentes de configuração
+    causes:
+      - id: recent_deploy
+        text: Versão nova publicada pouco antes
+        actions: [rollback_change]
+      - id: dependency_errors
+        text: Erros em chamadas a dependências
+        actions: [escalate, investigate]
+      - id: config_error
+        text: Mudança de configuração
+        actions: [rollback_change]
+      - id: resource_exhaustion
+        text: Heap ou recurso esgotado
+        actions: [scale_resource, restart_component]
   - rule_id: demo-pool-saturation
     queries:
       - collector: prometheus
@@ -60,6 +89,19 @@ rules:
       - collector: db
         query_id: open-connections-by-client
         description: Conexões abertas por cliente
+    causes:
+      - id: connection_leak
+        text: Conexões ociosas que nunca voltam ao pool
+        actions: [review_pr, restart_component]
+      - id: slow_queries
+        text: Consultas lentas prendendo conexões
+        actions: [review_pr, investigate]
+      - id: traffic_spike
+        text: Pico de tráfego
+        actions: [scale_resource]
+      - id: pool_undersized
+        text: Pool pequeno para a carga habitual
+        actions: [scale_resource]
   - rule_id: demo-dependency-down
     queries:
       - collector: prometheus
@@ -77,6 +119,19 @@ rules:
       - collector: deploys
         query_id: recent-deploys
         description: Deploys e mudanças de política recentes
+    causes:
+      - id: dependency_outage
+        text: Dependência fora do ar
+        actions: [escalate]
+      - id: network_policy
+        text: Política de rede bloqueando
+        actions: [rollback_change, escalate]
+      - id: credential_expired
+        text: Credencial vencida (401)
+        actions: [escalate]
+      - id: dns_failure
+        text: Host não resolve
+        actions: [escalate, investigate]
   - rule_id: demo-metric-drift
     queries:
       - collector: prometheus
@@ -91,3 +146,118 @@ rules:
       - collector: deploys
         query_id: recent-deploys
         description: Deploys recentes do demo-service
+    causes:
+      - id: benign_variation
+        text: Variação dentro do esperado
+        actions: [no_action]
+      - id: instrumentation_change
+        text: Mudança na instrumentação
+        actions: [review_pr]
+      - id: upstream_traffic_change
+        text: Mudança no tráfego vindo de upstream
+        actions: [investigate, no_action]
+  - rule_id: pay-recon-violation
+    symptom: money # as consultas e as causas vêm do pacote money; a ação sai sempre escalate
+    queries: []
+# `$service` vira `data.service` do alerta (slug do contrato). No Prometheus, o service.name do OTel
+# vira o rótulo `job`; no Loki, `service_name`. Os nomes das métricas seguem o receptor
+# postgresql do Collector contrib, o prometheus-nats-exporter com -jsz e o gauge do pay-recon-job:
+# confira no /metrics antes de criar alerta (agentes.md, "O que falta na telemetria").
+packs:
+  - pack: money
+    match: {symptom: money}
+    queries:
+      - collector: prometheus
+        query_id: recon-violations-by-rule
+        description: Quebras de cada regra do sistema na última conferência do pay-recon-job
+        expr: 'max by (rule) (recon_violations)'
+      - collector: prometheus
+        query_id: recon-errors-by-rule
+        description: Regras cuja consulta falhou na última conferência
+        expr: 'max by (rule) (recon_errors)'
+      - collector: loki
+        query_id: unapplied-return-logs
+        description: Devoluções que foram para a conta transitória
+        expr: 'sum by (service_name) (count_over_time({service_name=~"pay-.+"} |= "return.unapplied" [15m]))'
+    causes:
+      - id: ledger_divergence
+        text: Pagamento liquidado que falta em um dos três lados (comando, ledger, SPI)
+        actions: [escalate]
+      - id: projection_divergence
+        text: Leitura do pay-query-ms diferente do ledger
+        actions: [escalate]
+      - id: balance_invariant
+        text: Transação que não soma zero, saldo negativo ou reserva encerrada duas vezes
+        actions: [escalate]
+      - id: recon_failed
+        text: A conferência não rodou; o estado do dinheiro é desconhecido
+        actions: [escalate]
+  - pack: postgresql
+    match: {db.system.name: postgresql}
+    queries:
+      - collector: prometheus
+        query_id: pg-client-p99-by-operation
+        description: p99 das operações do serviço no banco, por operação
+        expr: 'histogram_quantile(0.99, sum by (le, db_operation_name) (rate(db_client_operation_duration_seconds_bucket{job="$service"}[5m])))'
+      - collector: prometheus
+        query_id: pg-locks-by-mode
+        description: Travas no banco por modo
+        expr: 'sum by (mode) (postgresql_database_locks)'
+      - collector: prometheus
+        query_id: pg-deadlocks
+        description: Deadlocks nos últimos 15 minutos
+        expr: 'sum(increase(postgresql_deadlocks_total[15m]))'
+      - collector: prometheus
+        query_id: pg-backends
+        description: Conexões abertas no banco
+        expr: 'sum(postgresql_backends)'
+      - collector: loki
+        query_id: pg-error-logs
+        description: Logs do serviço com trava, deadlock ou conexão recusada
+        expr: 'sum(count_over_time({service_name="$service"} |~ "(?i)(deadlock|lock timeout|could not serialize|too many connections)" [15m]))'
+      - collector: jaeger
+        query_id: pg-slowest-spans
+        description: Operações de banco mais lentas nos traces do serviço
+        expr: '{"db.system.name":"postgresql"}'
+    causes:
+      - id: lock_contention
+        text: Trava segurada por tempo demais atrasa outras transações
+        actions: [review_pr, investigate]
+      - id: deadlock
+        text: Duas transações travam recursos em ordem trocada
+        actions: [review_pr]
+      - id: db_slow_query
+        text: Consulta lenta, sem índice ou com plano ruim
+        actions: [review_pr, investigate]
+      - id: connection_exhaustion
+        text: Conexões presas ou acima do limite do banco
+        actions: [restart_component, scale_resource]
+  - pack: nats
+    match: {messaging.system: nats}
+    queries:
+      - collector: prometheus
+        query_id: nats-pending-by-consumer
+        description: Mensagens pendentes por consumidor do JetStream
+        expr: 'sum by (consumer_name) (jetstream_consumer_num_pending)'
+      - collector: prometheus
+        query_id: nats-ack-pending-by-consumer
+        description: Mensagens entregues e não confirmadas por consumidor
+        expr: 'sum by (consumer_name) (jetstream_consumer_num_ack_pending)'
+      - collector: prometheus
+        query_id: nats-redelivered-by-consumer
+        description: Reentregas por consumidor nos últimos 15 minutos
+        expr: 'sum by (consumer_name) (increase(jetstream_consumer_num_redelivered[15m]))'
+      - collector: loki
+        query_id: nats-quarantine-logs
+        description: Logs do serviço com evento inválido ou em quarentena
+        expr: 'sum(count_over_time({service_name="$service"} |~ "(?i)(quarentena|quarantine|invalid event|malformed)" [15m]))'
+    causes:
+      - id: slow_consumer
+        text: Consumidor mais lento que a chegada de mensagens
+        actions: [scale_resource, investigate]
+      - id: poison_message
+        text: Mensagem inválida reentregue em laço
+        actions: [review_pr, investigate]
+      - id: consumer_stalled
+        text: Consumidor parado com mensagens sem confirmação
+        actions: [restart_component, investigate]

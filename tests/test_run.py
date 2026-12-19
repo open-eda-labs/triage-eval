@@ -189,7 +189,7 @@ def test_resume_does_not_duplicate(tmp_path: Path) -> None:
     assert len(res) == 3
     meta = json.loads((tmp_path / "meta.json").read_text())
     assert meta["model"] == "m"
-    assert meta["prompt"] == "triage.v1"
+    assert meta["prompt"] == "triage.v2"
     assert meta["set_version"] == "v1"
     assert len((tmp_path / "requests.jsonl").read_text().splitlines()) == 3
 
@@ -467,3 +467,18 @@ def test_load_done_only_adds_the_one_missing_newline(tmp_path: Path) -> None:
     assert path.read_bytes() == complete
     assert len(_load_done(path, RunResult)) == 3
     assert path.read_bytes() == complete
+
+
+def test_no_runbook_run_is_v1_and_resume_cannot_mix(tmp_path: Path) -> None:
+    with client(lambda _: reply(json.dumps(good())), tmp_path / "requests.jsonl") as c:
+        res = run_set(
+            CASES[:1], tmp_path, c, REG, PROMPT,
+            model="m", no_think=False, response_format="none", set_version="v1", runbook=False,
+        )  # fmt: skip
+        assert res[0].recommendation["versions"]["prompt"] == "triage.v1"
+        with pytest.raises(ValueError, match="prompt"):
+            run_set(
+                CASES[:2], tmp_path, c, REG, PROMPT,
+                model="m", no_think=False, response_format="none", set_version="v1",
+            )  # fmt: skip
+    assert json.loads((tmp_path / "meta.json").read_text())["prompt"] == "triage.v1"

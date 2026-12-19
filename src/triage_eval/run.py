@@ -11,7 +11,13 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from triage_eval.canary import refuse_replay_set, write_findings
-from triage_eval.context import PROMPT_VERSION, build_messages, generation_schema
+from triage_eval.context import (
+    PROMPT_VERSION,
+    RUNBOOK_PROMPT_VERSION,
+    build_messages,
+    generation_schema,
+    prompt_version,
+)
 from triage_eval.contract import validate_recommendation
 from triage_eval.jsonl import append_jsonl
 from triage_eval.llm import Client, LLMError
@@ -24,6 +30,7 @@ ResponseFormat = Literal["json_schema", "json_object", "none"]
 SCHEMA_VERSION = "0.1.0"
 MODEL_KEYS = frozenset({"hypotheses", "not_enough_evidence", "suggested_action"})
 FAILED_TEXT = "Saída do modelo indisponível ou fora do schema; seguir o runbook manual"
+MONEY_TEXT = "Alerta de dinheiro: escalar para o plantão; a ação nunca é do modelo"
 # Estrito de propósito: só LF e "json" em minúsculas; qualquer outra variação vira output_invalid.
 _FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*?)\n?```", re.DOTALL)
 
@@ -49,19 +56,21 @@ def _parse_model_json(text: str) -> Any:
     return json.loads(body)
 
 
-def _base(ev: dict[str, Any], model: str) -> dict[str, Any]:
+def _base(ev: dict[str, Any], model: str, prompt: str) -> dict[str, Any]:
     return {
         "kind": "triage",
         "trace_id": ev["traceparent"].split("-")[1],
         "event": {"source": ev["source"], "id": ev["id"]},
-        "versions": {"schema": SCHEMA_VERSION, "prompt": PROMPT_VERSION, "model": model},
+        "versions": {"schema": SCHEMA_VERSION, "prompt": prompt, "model": model},
     }
 
 
-def failed(ev: dict[str, Any], model: str, reason: str) -> dict[str, Any]:
+def failed(
+    ev: dict[str, Any], model: str, reason: str, prompt: str = PROMPT_VERSION
+) -> dict[str, Any]:
     """Recommendation `failed` com o motivo dado; público para os passos do Argo (ADR-0013)."""
     return {
-        **_base(ev, model),
+        **_base(ev, model, prompt),
         "status": "failed",
         "failure_reason": reason,
         "hypotheses": [],
@@ -99,17 +108,24 @@ def _part_ok(part: Any, evidence: list[Evidence], registry: QueryRegistry) -> bo
 
 
 def _assemble(
-    ev: dict[str, Any], evidence: list[Evidence], registry: QueryRegistry, model: str, text: str
+    ev: dict[str, Any],
+    evidence: list[Evidence],
+    registry: QueryRegistry,
+    model: str,
+    prompt: str,
+    text: str,
 ) -> dict[str, Any]:
     try:
         part = _parse_model_json(text)
     except (ValueError, RecursionError):  # saída do modelo não é confiável
-        return failed(ev, model, "output_invalid")
+        return failed(ev, model, "output_invalid", prompt)
     if not _part_ok(part, evidence, registry):
-        return failed(ev, model, "output_invalid")
-    doc = {**_base(ev, model), "status": "recommended", **part}
+        return failed(ev, model, "output_invalid", prompt)
+    doc = {**_base(ev, model, prompt), "status": "recommended", **part}
     if validate_recommendation(doc):
-        return failed(ev, model, "output_invalid")
+        return failed(ev, model, "output_invalid", prompt)
+    if registry.money(ev["data"].get("rule_id")) and doc["suggested_action"]["type"] != "escalate":
+        doc["suggested_action"] = {"type": "escalate", "text": MONEY_TEXT}
     return doc
 
 
@@ -123,10 +139,17 @@ def triage(
     model: str,
     no_think: bool,
     response_format: ResponseFormat,
+    runbook: bool = True,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
-    """Triagem de um evento: o código medido no replay é o que roda em produção (ADR-0013)."""
-    messages = build_messages(alert_event, evidence, prompt_text, no_think)
+    """Triagem de um evento: o código medido no replay é o que roda em produção (ADR-0013).
+
+    `runbook=False` tira as causas do prompt: a linha de comparação "sem pacote" (agentes.md).
+    """
+    rule_id = alert_event["data"].get("rule_id")
+    causes = registry.causes_for(rule_id, evidence) if runbook else []
+    prompt = prompt_version(causes)
+    messages = build_messages(alert_event, evidence, prompt_text, no_think, causes)
     try:
         # O Ollama 0.40 ignora o /no_think do texto; só a opção do endpoint desliga o pensamento.
         effort = "none" if no_think else None
@@ -135,7 +158,7 @@ def triage(
         )
     except LLMError as e:
         t0 = clock()
-        doc = failed(alert_event, model, e.kind)
+        doc = failed(alert_event, model, e.kind, prompt)
         extra = clock() - t0
         return RunResult(
             case_id=alert_event["id"],
@@ -147,7 +170,7 @@ def triage(
             tokens_out=None,
         )
     t0 = clock()
-    doc = _assemble(alert_event, evidence, registry, model, chat.text)
+    doc = _assemble(alert_event, evidence, registry, model, prompt, chat.text)
     extra = clock() - t0
     return RunResult(
         case_id=alert_event["id"],
@@ -169,6 +192,7 @@ def run_case(
     model: str,
     no_think: bool,
     response_format: ResponseFormat,
+    runbook: bool = True,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
     """Replay: o `case_id` do caso (ex.: `latency-05`) substitui o id do evento."""
@@ -181,6 +205,7 @@ def run_case(
         model=model,
         no_think=no_think,
         response_format=response_format,
+        runbook=runbook,
         clock=clock,
     )
     return res.model_copy(update={"case_id": case.case_id})
@@ -247,6 +272,7 @@ def run_set(
     api_model: str | None = None,
     timeout_s: float = 180.0,
     max_attempts: int = 3,
+    runbook: bool = True,
 ) -> list[RunResult]:
     refuse_replay_set(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -254,7 +280,7 @@ def run_set(
     sent_model = api_model or model
     meta = {
         "model": model,
-        "prompt": PROMPT_VERSION,
+        "prompt": RUNBOOK_PROMPT_VERSION if runbook else PROMPT_VERSION,
         "set_version": set_version,
         "api_model": sent_model,
         "timeout_s": timeout_s,
@@ -287,6 +313,7 @@ def run_set(
             model=model,
             no_think=no_think,
             response_format=response_format,
+            runbook=runbook,
         )
         append_jsonl(results_path, res)
         done.append(res)
