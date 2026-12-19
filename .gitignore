@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+runs/
+.superpowers/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
