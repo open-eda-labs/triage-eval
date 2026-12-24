@@ -31,7 +31,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -49,7 +49,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: triage-not-enough-evidence
   valid: true
   doc:
@@ -67,7 +67,7 @@
     not_enough_evidence: true
     suggested_action:
       type: investigate
-      text: Consultas fixas sem dados no intervalo; verificar coleta de métricas do demo-service
+      text: Consultas fixas sem dados no intervalo; verificar coleta de métricas do pay-query-ms
 - name: vuln-fix-no-change
   valid: true
   doc:
@@ -76,7 +76,7 @@
     trace_id: 0af7651916cd43dd8448eb211c80319c
     event:
       source: /osv-scanner/lab
-      id: CVE-2022-42889:open-eda-labs/demo-service:org.apache.commons:commons-text
+      id: CVE-2022-42889:open-eda-labs/pay-query-ms:org.apache.commons:commons-text
     versions:
       schema: 0.1.0
     hypotheses: []
@@ -103,7 +103,7 @@
     trace_id: 9a8b7c6d5e4f30211203f4e5d6c7b8a9
     event:
       source: /osv-scanner/lab
-      id: CVE-2021-44228:open-eda-labs/demo-service:org.apache.logging.log4j:log4j-core
+      id: CVE-2021-44228:open-eda-labs/pay-query-ms:org.apache.logging.log4j:log4j-core
     versions:
       schema: 0.1.0
       prompt: vuln-fix-maven.v1
@@ -146,7 +146,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -164,7 +164,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: bare-domain-path-in-cause
   valid: false
   rule:
@@ -199,7 +199,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: cause-too-long
   valid: false
   rule:
@@ -234,7 +234,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: dot-dot-in-query-id
   valid: false
   rule:
@@ -251,7 +251,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -269,7 +269,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: extra-field-in-hypothesis
   valid: false
   rule:
@@ -286,7 +286,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -305,7 +305,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: failed-without-reason
   valid: false
   rule:
@@ -342,7 +342,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -357,7 +357,7 @@
           - collector: grafana
             query_id: jvm-gc-pause-p99
             value: p99 de GC em 180 ms, estável
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -375,7 +375,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: line-separator-in-text
   valid: false
   rule:
@@ -392,7 +392,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -427,7 +427,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -445,7 +445,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: markdown-link-in-action
   valid: false
   rule:
@@ -462,7 +462,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -497,7 +497,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -528,7 +528,7 @@
     trace_id: 0af7651916cd43dd8448eb211c80319c
     event:
       source: /osv-scanner/lab
-      id: CVE-2022-42889:open-eda-labs/demo-service:org.apache.commons:commons-text
+      id: CVE-2022-42889:open-eda-labs/pay-query-ms:org.apache.commons:commons-text
     versions:
       schema: 0.1.0
     hypotheses: []
@@ -564,7 +564,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -582,7 +582,7 @@
     not_enough_evidence: true
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: numeric-confidence
   valid: false
   rule:
@@ -599,7 +599,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: 0.97
         evidence:
           - collector: grafana
@@ -617,7 +617,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: pr-opened-without-pr-number
   valid: false
   rule:
@@ -628,7 +628,7 @@
     trace_id: 9a8b7c6d5e4f30211203f4e5d6c7b8a9
     event:
       source: /osv-scanner/lab
-      id: CVE-2021-44228:open-eda-labs/demo-service:org.apache.logging.log4j:log4j-core
+      id: CVE-2021-44228:open-eda-labs/pay-query-ms:org.apache.logging.log4j:log4j-core
     versions:
       schema: 0.1.0
       prompt: vuln-fix-maven.v1
@@ -670,7 +670,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -708,7 +708,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: slack-link-syntax-in-action
   valid: false
   rule:
@@ -725,7 +725,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -760,7 +760,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -778,7 +778,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: tel-scheme-in-text
   valid: false
   rule:
@@ -795,7 +795,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -830,7 +830,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: 'Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: 'Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
 
           '
         confidence: high
@@ -850,7 +850,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: triage-with-build-failed
   valid: false
   rule:
@@ -888,7 +888,7 @@
       prompt: triage.v1
       model: triage-default
     hypotheses:
-      - cause: Pool de conexões do banco esgotado após aumento de tráfego no demo-service
+      - cause: Pool de conexões do banco esgotado após aumento de tráfego no pay-query-ms
         confidence: high
         evidence:
           - collector: grafana
@@ -906,7 +906,7 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
 - name: url-in-cause
   valid: false
   rule:
@@ -941,4 +941,4 @@
     not_enough_evidence: false
     suggested_action:
       type: scale_resource
-      text: Aumentar o pool de conexões ou réplicas do demo-service e acompanhar a latência p95
+      text: Aumentar o pool de conexões ou réplicas do pay-query-ms e acompanhar a latência p95
